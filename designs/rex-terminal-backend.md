@@ -51,15 +51,16 @@ require tmux.
 | Area | Evidence |
 | --- | --- |
 | Launch, input, screen reads, exit status, resize, close | Tests against a throwaway Rex server, with key bytes and pastes compared against real tmux |
-| `TerminalInstance` and the `sys_terminal` tool | The existing terminal tests run in Rex mode; the tool round trip passes |
-| Web terminal | A view opened at 50 random moments during repaints matched the real screen in 350 of 350 cases |
+| `TerminalInstance` and the `sys_terminal` tool | The tool round trip passes in Rex mode. The existing terminal tests, written for tmux, were run in Rex mode: 33 failed. One was a real gap, now fixed. 19 assert tmux-only details, 4 needed the clipboard helper added later, and 10 fail in tmux mode too |
+| Web terminal | A view opened at 50 random moments during repaints matched the real screen in 350 of 350 cases over seven runs |
 | Harness bridges | Every tmux command form in the bridge sources runs against tmux and Rex over the same scripted program |
 | Attach from a plain terminal | Pseudo-terminal tests of the viewer, and all twelve native CLIs build its command |
 | Sandbox | On macOS seatbelt, a sandboxed pane cannot reach the Rex socket or write the address file |
 | Real sessions | Claude and Codex: start, prompt and reply, status, web terminal, interrupt, attach, stop, and orphan reap all pass |
 
-In tmux mode the test suites give the same results with and without the
-branch.
+In tmux mode, 8,523 terminal, bridge, native harness, and readiness tests give
+the same totals at the branch's base and at its head: 8,441 passed, 72 failed.
+Two tests flipped in opposite directions between the runs, and both pass alone.
 
 ## Not verified
 
@@ -70,7 +71,11 @@ branch.
 - Approval prompts in a real session. Neither harness raised one.
 - Linux. The default socket path there comes from the Rex documentation, and
   the bwrap sandbox rules hold by construction but were not run.
-- The Rex app attached to the same server. Tests used a private server.
+- The Rex app attached to the same server. Tests used a private server, so
+  size ownership with the app was not exercised. A theme set on a block makes
+  Rex answer default-color queries itself, and it is unknown whether the app
+  sets one, in which case a browser view would answer those queries a second
+  time.
 - Remote Rex servers and Windows.
 
 ## Gaps and differences from tmux
@@ -89,6 +94,8 @@ branch.
   viewer. In the web terminal the browser answers them with its own theme.
 - **Images** sent with the kitty graphics protocol do not show in the attach
   viewer.
+- **Selections made in the Rex app** are not forwarded to a browser's
+  clipboard. tmux forwards a copy-mode selection.
 
 ### Different behavior
 
@@ -97,15 +104,27 @@ branch.
   another client holds a short terminal, Claude's temporary 24-row resize is
   refused and the message waits and retries.
 - **Keys.** Home and End send `ESC[H` and `ESC[F`; tmux sends `ESC[1~` and
-  `ESC[4~`. Rex honors the kitty keyboard protocol when a program enables it,
-  and tmux 3.8 does not.
+  `ESC[4~`. The Cursor bridge sends End to clear its composer. Rex honors the
+  kitty keyboard protocol when a program enables it, and tmux 3.8 does not.
+  tmux key names with no Rex mapping (keypad, mouse, hex) are typed as text.
+- **Input encoding.** Input that is not valid UTF-8 reaches the program as
+  U+FFFD. A browser always sends UTF-8.
 - **Paste.** A bracketed paste is one message, capped near 1 MiB. Control
   characters in a paste are replaced with spaces; tmux 3.8 writes them in
   caret form.
 - **Clipboard.** Rex accepts an OSC 52 copy from any program. The 1 MiB cap
-  holds for browser views, not for the attach viewer or the Rex app.
-- **Scrollback after a clear.** Rex drops the rows that were on screen.
+  holds for browser views, not for the attach viewer or the Rex app. `pbcopy`
+  run by a process with no controlling terminal fails. Paste buffers live in
+  the bridge process that loaded them.
+- **Screen reads.** After a clear, Rex drops the rows that were on screen from
+  scrollback. A full-history read on the alternate screen returns only the
+  alternate screen.
 - **Program status.** A clear sent by another app removes the harness's status.
+  After a lost connection the status keeps its last value until the follower
+  reconnects and reads it again.
+- **Attach viewer exit.** The program's last screen stays on the user's main
+  screen, where tmux restores the earlier one. A Rex server that stops ends
+  the viewer with status 0, where `tmux kill-server` gives 1.
 - **Session list.** Each terminal is its own Rex session, and anyone using the
   Rex app can type into, split, or close a managed terminal.
 - **Query probe.** Once per Rex build per process, a session labelled
@@ -131,6 +150,13 @@ A single operation takes about 1 ms in Rex and about 10 ms as a tmux process.
   sweep keeps the terminal's directory until a server answers.
 - A session created by a `session.create` whose response was lost has no
   address file and is not swept.
+- Panes are children of the Rex daemon, so on macOS they get its privacy
+  grants and not those of the user's terminal app.
+- On a shared server the pid-reuse check in shell inspection is weaker. It
+  answers unknown when the pane's pid changed around the process snapshot.
+- If a spec makes the parent of a terminal's private directory writable, a
+  sandboxed pane can rename that directory. A tmux socket has the same
+  exposure.
 
 ### Unchanged and tmux-only
 
@@ -145,4 +171,5 @@ uv run --no-sync pytest tests/terminals/rex tests/util/test_multiplexer.py \
 ```
 
 The Rex tests start their own throwaway server and skip when no `rex` binary
-is found.
+is found. Run them without `pytest-xdist`: under `-n 8` the stream, web bridge,
+and instance tests have flaked.
