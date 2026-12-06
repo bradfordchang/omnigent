@@ -278,7 +278,10 @@ async def test_launch_gives_the_program_exactly_its_environment_and_cwd(
     assert isinstance(instance, RexTerminalInstance)
     assert instance.socket_path == rex_address_file(instance.private_dir)
     assert instance.tmux_target == "main"
-    assert {name: seen["env"][name] for name in requested} == requested
+    # The private pbcopy helper's directory leads PATH, as it does in a tmux pane.
+    helpers = str(instance.private_dir / "clipboard-bin")
+    expected = {**requested, "PATH": os.pathsep.join([helpers, requested["PATH"]])}
+    assert {name: seen["env"][name] for name in requested} == expected
     assert {name for name in added if not name.startswith("REX_")} <= {
         *TERMINAL_VARIABLES,
         "PWD",

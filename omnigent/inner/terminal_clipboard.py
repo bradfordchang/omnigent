@@ -4,6 +4,8 @@ The private ``pbcopy`` command talks to a write-only, size-limited socket.
 Only its owner can access tmux's control socket; pane code receives no new
 tmux authority. Browser attachments retain their existing consent/input gates,
 and native terminal attachments receive tmux's normal clipboard notification.
+In a Rex terminal ``pbcopy`` writes the copy to its own terminal as OSC 52,
+which Rex reports to its viewers; browsers keep the same gates.
 
 This is clipboard integration, not an OS sandbox: it does not prevent an
 unsandboxed program from deliberately using an absolute native clipboard API.
@@ -11,6 +13,7 @@ unsandboxed program from deliberately using an absolute native clipboard API.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import shlex
@@ -27,6 +30,8 @@ from pathlib import Path
 MAX_CLIPBOARD_BYTES = 1024 * 1024
 _IO_TIMEOUT = 1.0
 _BUFFER_NAME = "omnigent-clipboard"
+# The helper's first argument when copies go to the pane's own terminal.
+_OSC52_TARGET = "--osc52"
 
 
 def _receive_exact(connection: socket.socket, size: int, deadline: float) -> bytes:
@@ -93,9 +98,13 @@ def _stop(listener: socket.socket, stopped: threading.Event, path: Path) -> None
 
 
 class TerminalClipboardBridge:
-    """Own the native clipboard helper and its restricted tmux bridge."""
+    """Own the native clipboard helper and its restricted tmux bridge.
 
-    def __init__(self, private_dir: Path, tmux_socket: Path) -> None:
+    :param tmux_socket: The pane's tmux socket, or None for a Rex terminal, whose
+        helper copies through the terminal itself and needs no bridge.
+    """
+
+    def __init__(self, private_dir: Path, tmux_socket: Path | None) -> None:
         self.bin_dir = private_dir / "clipboard-bin"
         self.socket_path = private_dir / "clip.sock"
         self.tmux_socket = tmux_socket
@@ -105,9 +114,8 @@ class TerminalClipboardBridge:
     def prepare_environment(self, env: dict[str, str]) -> None:
         """Prepend a terminal-private copy helper without changing host settings."""
         self.bin_dir.mkdir(mode=0o700, exist_ok=True)
-        command = shlex.join(
-            [sys.executable, str(Path(__file__).resolve()), str(self.socket_path)]
-        )
+        target = _OSC52_TARGET if self.tmux_socket is None else str(self.socket_path)
+        command = shlex.join([sys.executable, str(Path(__file__).resolve()), target])
         helper = self.bin_dir / "pbcopy"
         helper.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
         helper.chmod(0o700)
@@ -115,7 +123,7 @@ class TerminalClipboardBridge:
 
     def start(self) -> None:
         """Start one bounded listener before the pane can invoke its helper."""
-        if self._cleanup is not None and self._cleanup.alive:
+        if self.tmux_socket is None or (self._cleanup is not None and self._cleanup.alive):
             return
         tmux = shutil.which("tmux")
         if tmux is None:
@@ -173,6 +181,24 @@ def _copy_to_terminal(socket_path: str, payload: bytes) -> bool:
         return False
 
 
+def _copy_with_osc52(payload: bytes) -> bool:
+    """Write bounded UTF-8 text to the controlling terminal as an OSC 52 copy."""
+    if not payload or len(payload) > MAX_CLIPBOARD_BYTES:
+        return False
+    try:
+        payload.decode("utf-8")
+        sequence = memoryview(b"\x1b]52;c;" + base64.b64encode(payload) + b"\x07")
+        terminal = os.open("/dev/tty", os.O_WRONLY | os.O_NOCTTY)
+        try:
+            while sequence:
+                sequence = sequence[os.write(terminal, sequence) :]
+        finally:
+            os.close(terminal)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _main() -> int:
     """Implement the text/general-pasteboard subset used by terminal programs."""
     if len(sys.argv) < 2:
@@ -195,7 +221,12 @@ def _main() -> int:
             "Omnigent terminal copying does not support clearing the clipboard.", file=sys.stderr
         )
         return 1
-    if _copy_to_terminal(sys.argv[1], payload):
+    target = sys.argv[1]
+    if target == _OSC52_TARGET:
+        copied = _copy_with_osc52(payload)
+    else:
+        copied = _copy_to_terminal(target, payload)
+    if copied:
         return 0
     print("Could not send text to the terminal clipboard bridge.", file=sys.stderr)
     return 1

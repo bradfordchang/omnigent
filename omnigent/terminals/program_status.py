@@ -14,7 +14,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 _STATES = {"idle", "working", "done", "blocked", "error", "clear"}
 _KINDS = {"permission", "question", "auth"}
@@ -187,6 +187,16 @@ class ProgramStatusParser:
         elif body == b"133;A" or body.startswith(b"133;A;"):
             self._reset(False)
         return False
+
+
+class ProgramStatusSource(Protocol):
+    """A terminal's view of its program's root status, whichever side parses the reports."""
+
+    @property
+    def status(self) -> ProgramStatus | None: ...
+
+    @property
+    def child_pid(self) -> int | None: ...
 
 
 class ProgramStatusReader:

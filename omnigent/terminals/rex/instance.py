@@ -27,6 +27,7 @@ from omnigent.inner.terminal import (
     _TmuxProcessStartError,
 )
 from omnigent.terminals.rex.address import RexAddress, RexTerminalGone, read_rex_address
+from omnigent.terminals.rex.program_status import RexProgramStatus
 from omnigent.terminals.rex.protocol import RexError, parse_unix_endpoint
 from omnigent.terminals.rex.server import resolve_rex_endpoint
 from omnigent.terminals.rex.terminal import (
@@ -164,6 +165,14 @@ class RexTerminalInstance(TerminalInstance):
             )
         except _REX_CALL_ERRORS as error:
             raise RuntimeError(f"Rex launch failed: {error}") from error
+        if self.program_status_app is not None:
+            status = RexProgramStatus(self._address, self.program_status_app)
+            status.start()
+            self.program_status = status
+
+    def _with_program_status_relay(self, inner_cmd: list[str]) -> list[str]:
+        """Run the program as the block's own process: Rex reads its OSC 7501 reports."""
+        return inner_cmd
 
     async def set_conversation_link(self, conversation_link: str | None) -> None:
         """Show the conversation link, or the terminal's name, as its Rex window's label."""

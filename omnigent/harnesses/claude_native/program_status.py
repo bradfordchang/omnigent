@@ -11,7 +11,7 @@ from omnigent.debug_logging import debug_event
 from omnigent.harnesses.claude_native.status_file import SessionStatusPoller
 from omnigent.terminals.program_status import (
     ProgramStatus,
-    ProgramStatusReader,
+    ProgramStatusSource,
     blocked_reason,
 )
 
@@ -41,7 +41,7 @@ class ClaudeProgramStatusPoller:
 
     def __init__(
         self,
-        reader: ProgramStatusReader,
+        reader: ProgramStatusSource,
         fallback: SessionStatusPoller,
         on_status: Callable[[str, str | None], None],
         *,

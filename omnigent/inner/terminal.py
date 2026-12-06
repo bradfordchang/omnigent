@@ -45,7 +45,7 @@ from omnigent.util.multiplexer import (
 from omnigent.util.tmux_compat import tmux_unavailable_reason
 
 if TYPE_CHECKING:
-    from omnigent.terminals.program_status import ProgramStatusReader
+    from omnigent.terminals.program_status import ProgramStatusSource
     from omnigent.terminals.shell_inspection import ShellInspection
 
 from . import _proc
@@ -1276,7 +1276,7 @@ class TerminalInstance:
     launch_cwd: str | None = None
     # Runtime-owned observation; never part of the portable terminal spec.
     program_status_app: str | None = None
-    program_status: ProgramStatusReader | None = field(default=None, init=False, repr=False)
+    program_status: ProgramStatusSource | None = field(default=None, init=False, repr=False)
     # Owned per-launch egress proxy. ``None`` when the sandbox
     # carries no ``egress_rules`` or the backend doesn't need a
     # spawn-time wrap (the ``none`` backend does nothing here). Cleaned
@@ -1882,8 +1882,6 @@ class TerminalInstance:
         return sandbox
 
     async def _launch_impl(self, *, cwd: Path | None = None) -> None:
-        from omnigent.terminals import program_status
-
         if self.running:
             return
         self._release_exec_launcher()
@@ -1958,23 +1956,29 @@ class TerminalInstance:
             inner_cmd = [launcher_path, *self.args]
         else:
             inner_cmd = [self.command, *self.args]
-        if self.program_status_app is not None:
-            status_path = self.private_dir / "program-status.json"
-            status_path.unlink(missing_ok=True)
-            self.program_status = program_status.ProgramStatusReader(status_path)
-            inner_cmd = [
-                sys.executable,
-                str(Path(program_status.__file__)),
-                "--state-file",
-                str(status_path),
-                "--app",
-                self.program_status_app,
-                "--",
-                *inner_cmd,
-            ]
-        await self._start_pane(inner_cmd, env, host_cwd)
+        await self._start_pane(self._with_program_status_relay(inner_cmd), env, host_cwd)
         self.running = True
         self.launch_cwd = effective_cwd
+
+    def _with_program_status_relay(self, inner_cmd: list[str]) -> list[str]:
+        """Wrap ``inner_cmd`` in the PTY relay that reads its OSC 7501 reports, when opted in."""
+        from omnigent.terminals import program_status
+
+        if self.program_status_app is None:
+            return inner_cmd
+        status_path = self.private_dir / "program-status.json"
+        status_path.unlink(missing_ok=True)
+        self.program_status = program_status.ProgramStatusReader(status_path)
+        return [
+            sys.executable,
+            str(Path(program_status.__file__)),
+            "--state-file",
+            str(status_path),
+            "--app",
+            self.program_status_app,
+            "--",
+            *inner_cmd,
+        ]
 
     async def _start_pane(self, inner_cmd: list[str], env: dict[str, str], host_cwd: str) -> None:
         """Start a private tmux server running ``inner_cmd`` in its one pane."""
@@ -3456,8 +3460,9 @@ def create_terminal_instance(
             tmux_start_on_attach=spec.tmux_start_on_attach,
             keep_alive_after_exit=spec.keep_alive_after_exit,
         )
-        if not rex:
-            instance._clipboard_bridge = TerminalClipboardBridge(private_dir, socket_path)
+        instance._clipboard_bridge = TerminalClipboardBridge(
+            private_dir, None if rex else socket_path
+        )
 
         return TerminalCreateResult(instance=instance, cwd=cwd)
     except BaseException:

@@ -617,6 +617,17 @@ class LiveTerminal:
             if part["eof"]:
                 return "".join(parts)
 
+    async def program_pid(self) -> int | None:
+        """The pid of the terminal's program, or None once it exited."""
+        result = await self._attached().call_block("process")
+        if result.get("last_exit") is not None:
+            return None
+        return (result.get("child") or {}).get("pid")
+
+    async def program_status_records(self) -> list[JsonObject]:
+        """The OSC 7501 status records programs reported, the root record first."""
+        return (await self._attached().call_block("program_status"))["records"]
+
 
 async def attach_live(control: RexControlConnection, address: RexAddress) -> LiveTerminal:
     """Check ``control`` reaches the server run that launched the terminal, then attach.
