@@ -53,7 +53,6 @@ _RELEASE_TIMEOUT_S: Final = 2.0
 class ViewEnd(enum.Enum):
     """Why a view ended."""
 
-    # The terminal's program exited.
     PROGRAM_EXITED = "program exited"
     # The block or session is gone, or its server stopped or restarted.
     TERMINAL_GONE = "terminal gone"

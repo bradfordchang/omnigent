@@ -84,7 +84,6 @@ class PaneProcess:
     exit_status: int | None
     # A signal name such as "SIGTERM" when a signal ended the program.
     exit_signal: str | None
-    cwd: str | None
     foreground_name: str | None
     # The Rex server's own pid, the parent of a running program.
     server_pid: int
@@ -386,7 +385,7 @@ def _lines_covering(lines: list[str], rows: int, columns: int) -> list[str]:
 
 
 def _display_width(text: str) -> int:
-    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+    return sum(2 if unicodedata.east_asian_width(character) in "WF" else 1 for character in text)
 
 
 def pane_process(address: RexAddress) -> PaneProcess:
@@ -405,7 +404,6 @@ def pane_process(address: RexAddress) -> PaneProcess:
             pane_pid=child.get("pid"),
             exit_status=code if code is not None and code >= 0 else None,
             exit_signal=_signal_name(error) if code == -1 else None,
-            cwd=foreground.get("cwd") or child.get("cwd"),
             foreground_name=foreground.get("name"),
             server_pid=terminal.server["pid"],
         )

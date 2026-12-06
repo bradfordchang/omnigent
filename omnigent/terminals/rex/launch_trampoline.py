@@ -49,7 +49,9 @@ def program_environment(spec: dict[str, Any], inherited: dict[str, str]) -> dict
         if name in inherited:
             environment[name] = inherited[name]
     if spec["rex_variables"]:
-        environment.update({k: v for k, v in inherited.items() if k.startswith("REX_")})
+        environment.update(
+            {name: value for name, value in inherited.items() if name.startswith("REX_")}
+        )
     environment["PWD"] = spec["cwd"]
     return environment
 

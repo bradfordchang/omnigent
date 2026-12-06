@@ -62,7 +62,6 @@ async def bridge_rex_to_websocket(
     websocket: WebSocket,
     *,
     socket_path: str,
-    tmux_target: str,
     read_only: bool,
     on_client_interaction: Callable[[], None] | None = None,
     reader_done: asyncio.Event | None = None,
@@ -71,11 +70,10 @@ async def bridge_rex_to_websocket(
     """Bridge a live view of a Rex terminal to an already-accepted *websocket*.
 
     Takes the arguments of
-    :func:`~omnigent.terminals.control_bridge.bridge_tmux_control_to_websocket`
-    and honors each as it does.
+    :func:`~omnigent.terminals.control_bridge.bridge_tmux_control_to_websocket`,
+    except ``tmux_target``, since the address file names the block, and honors each as it does.
 
     :param socket_path: The terminal's Rex address file.
-    :param tmux_target: Unused: the address file names the block.
     :param read_only: Drop input and resize frames, so the viewer neither types
         nor claims the terminal's size.
     :param on_client_interaction: Called on connect, on each browser frame and
@@ -83,7 +81,6 @@ async def bridge_rex_to_websocket(
     :param reader_done: Test-only; set once the view's last item is queued.
     :param forward_done: Test-only; set once the forwarder returns.
     """
-    del tmux_target
     if on_client_interaction is not None:
         on_client_interaction()
     try:

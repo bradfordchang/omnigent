@@ -27,6 +27,14 @@ def rex_binary() -> Path:
 
 
 @pytest.fixture(scope="module")
+def tmux_binary() -> str:
+    found = shutil.which("tmux")
+    if found is None:
+        pytest.skip("the comparison with tmux needs real tmux")
+    return found
+
+
+@pytest.fixture(scope="module")
 def rex_endpoint(rex_binary: Path) -> Iterator[str]:
     """A throwaway server shared by a module's tests; each test makes its own sessions."""
     with running_rex_server(rex_binary) as server:
@@ -72,8 +80,8 @@ def launch_rex_terminal(rex_endpoint: str, tmp_path: Path) -> Iterator[Callable[
     def launch_one(argv: list[str], endpoint: str = rex_endpoint, **options: Any) -> RexAddress:
         spec = RexLaunchSpec(
             argv=argv,
-            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"},
-            cwd=tmp_path,
+            env=options.pop("env", {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}),
+            cwd=options.pop("cwd", tmp_path),
             label=f"omnigent/test:{uuid.uuid4().hex[:8]}",
             window_label="test",
             **options,

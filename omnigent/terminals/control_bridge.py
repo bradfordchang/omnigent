@@ -664,7 +664,6 @@ async def bridge_tmux_control_to_websocket(
         await bridge_rex_to_websocket(
             websocket,
             socket_path=socket_path,
-            tmux_target=tmux_target,
             read_only=read_only,
             on_client_interaction=on_client_interaction,
             reader_done=reader_done,

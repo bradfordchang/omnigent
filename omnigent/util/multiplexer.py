@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args, overload
@@ -78,8 +79,6 @@ def attach_command(socket_path: str | os.PathLike[str], target: str) -> list[str
     is unused.
     """
     if is_rex_address(socket_path):
-        import sys
-
         viewer = "omnigent.terminals.rex.attach"
         return [sys.executable, "-I", "-m", viewer, os.fspath(socket_path)]
     return ["tmux", "-S", str(socket_path), "-f", os.devnull, "attach", "-t", target]

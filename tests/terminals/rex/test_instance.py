@@ -37,13 +37,13 @@ from omnigent.inner.terminal_lifecycle import (
     TERMINAL_LAUNCH_SESSION_ID_ENV,
 )
 from omnigent.native import owner_claim
-from omnigent.terminals.rex.address import read_rex_address
+from omnigent.terminals.rex.address import RexAddress, read_rex_address
 from omnigent.terminals.rex.control import call_sync
 from omnigent.terminals.rex.instance import RexTerminalInstance, TmuxCallInRexTerminal
 from omnigent.terminals.rex.launch_trampoline import TERMINAL_VARIABLES
 from omnigent.terminals.rex.protocol import parse_unix_endpoint
 from omnigent.terminals.rex.server import REX_SERVER_ENV
-from omnigent.terminals.rex.terminal import RexLaunchSpec, launch
+from omnigent.terminals.rex.terminal import RexLaunchSpec, close, launch, pane_process
 from omnigent.terminals.shell_inspection import ShellState
 from omnigent.util.multiplexer import (
     TERMINAL_BACKEND_ENV,
@@ -55,9 +55,6 @@ from tests._helpers.polling import poll_until, poll_until_async
 from tests._helpers.rex_server import RexServer
 
 _FUNNELS = frozenset({"_tmux", "_tmux_output", "_tmux_output_sync", "_tmux_base_cmd"})
-# TerminalInstance methods that reach a tmux funnel yet need no Rex override, each with
-# the reason. A method missing from both this map and RexTerminalInstance fails the guard.
-_FUNNEL_CALLERS_WITHOUT_OVERRIDE: dict[str, str] = {}
 _LIFECYCLE_VARIABLES = {
     TERMINAL_INSTANCE_ID_ENV,
     TERMINAL_LAUNCH_ID_ENV,
@@ -180,7 +177,7 @@ def _sessions(endpoint: str) -> set[str]:
     return {session["session_id"] for session in call_sync(endpoint, "session.list")["sessions"]}
 
 
-def _address_of(instance: TerminalInstance) -> Any:
+def _address_of(instance: TerminalInstance) -> RexAddress:
     return read_rex_address(instance.socket_path)
 
 
@@ -201,7 +198,7 @@ def test_every_base_method_that_reaches_tmux_has_a_rex_override() -> None:
     overridden = set(vars(RexTerminalInstance))
 
     assert reaching_tmux, "the scan found no tmux calls; it no longer reads the base class"
-    assert reaching_tmux - overridden - set(_FUNNEL_CALLERS_WITHOUT_OVERRIDE) == set()
+    assert reaching_tmux - overridden == set()
     assert overridden >= _FUNNELS
 
 
@@ -481,8 +478,6 @@ async def test_the_pane_pid_and_shell_inspection_read_only_the_blocks_own_tree(
 
 
 def _process_of(instance: TerminalInstance) -> int | None:
-    from omnigent.terminals.rex.terminal import pane_process
-
     return pane_process(_address_of(instance)).pane_pid
 
 
@@ -557,8 +552,6 @@ def test_the_orphan_sweep_closes_only_a_dead_owners_rex_terminal(
         remaining = _sessions(rex_endpoint)
     finally:
         for directory in (live, tmp_path / "elsewhere"):
-            from omnigent.terminals.rex.terminal import close
-
             close(read_rex_address(rex_address_file(directory)))
 
     assert reaped == 1

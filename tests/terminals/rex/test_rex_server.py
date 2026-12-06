@@ -27,6 +27,7 @@ from omnigent.terminals.rex.stream import (
     StreamRejected,
     open_terminal_stream,
 )
+from tests._helpers.rex_server import RexServer
 
 TERMINAL = "com.superlogical.terminal"
 Items = list[StreamItem | StreamEnd]
@@ -256,7 +257,7 @@ async def test_failed_call_raises_the_servers_error_code(control: RexControlConn
 
 
 async def test_server_shutdown_ends_subscriptions_and_fails_later_calls(
-    dedicated_rex_server: Any,
+    dedicated_rex_server: RexServer,
 ) -> None:
     control = await RexControlConnection.connect(dedicated_rex_server.endpoint)
     events = control.subscribe()

@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -177,14 +176,6 @@ BRIDGES = {
         _inject_via_tui,
     ),
 }
-
-
-@pytest.fixture(scope="module")
-def tmux_binary() -> str:
-    found = shutil.which("tmux")
-    if found is None:
-        pytest.skip("the comparison needs real tmux")
-    return found
 
 
 @dataclass(frozen=True)

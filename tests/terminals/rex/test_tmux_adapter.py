@@ -11,7 +11,6 @@ exit status and what they printed. ``KNOWN_DIFFERENCES`` lists where Rex differs
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -166,14 +165,6 @@ PARAMS = [
     for form in sorted(FORMS)
     for pane in ("live", *(("exited",) if form in EXITED_FORMS else ()))
 ]
-
-
-@pytest.fixture(scope="module")
-def tmux_binary() -> str:
-    found = shutil.which("tmux")
-    if found is None:
-        pytest.skip("the differential needs real tmux")
-    return found
 
 
 @dataclass(frozen=True)

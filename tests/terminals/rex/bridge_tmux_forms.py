@@ -13,7 +13,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dev.multiplexer_dispatch_codemod import IN_SCOPE, REPO_ROOT
+from dev.multiplexer_dispatch_codemod import IN_SCOPE, REPO_ROOT, _own_nodes
 
 # native_controls reaches tmux through the claude bridge's _run_tmux.
 FORM_SOURCES = (*IN_SCOPE, Path("omnigent/runner/native_controls.py"))
@@ -25,16 +25,6 @@ def _functions(tree: ast.Module) -> Iterator[ast.FunctionDef | ast.AsyncFunction
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             yield node
-
-
-def _own_nodes(function: ast.AST) -> Iterator[ast.AST]:
-    """The nodes of ``function``, without those of functions nested in it."""
-    pending = list(ast.iter_child_nodes(function))
-    while pending:
-        node = pending.pop()
-        yield node
-        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
-            pending.extend(ast.iter_child_nodes(node))
 
 
 def _assignments(function: ast.AST) -> dict[str, list[ast.expr]]:

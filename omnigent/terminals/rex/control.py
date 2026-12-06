@@ -150,8 +150,9 @@ class RexControlConnection:
             raise RexConnectionClosed(self._closed.code, self._closed.reason)
         request_id = str(next(self._request_ids))
         message = build_request(request_id, method, payload)
-        if len(message.encode()) > self.welcome.max_message_bytes:
-            raise RexRequestTooLarge(method, len(message.encode()), self.welcome.max_message_bytes)
+        size = len(message.encode())
+        if size > self.welcome.max_message_bytes:
+            raise RexRequestTooLarge(method, size, self.welcome.max_message_bytes)
         future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
@@ -256,11 +257,7 @@ def call_sync(
     attach_session_id: str | None = None,
     timeout_s: float = 10.0,
 ) -> JsonObject:
-    """Connect, optionally attach to a session, make one call, and close.
-
-    For plain synchronous callers. When the calling thread already runs an
-    event loop, the call runs on a worker thread while that loop waits blocked.
-    """
+    """Connect, optionally attach to a session, make one call, and close, as :func:`run_sync`."""
 
     async def call_once() -> JsonObject:
         async with asyncio.timeout(timeout_s):

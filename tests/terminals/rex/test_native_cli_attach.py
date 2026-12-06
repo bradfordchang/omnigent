@@ -11,6 +11,7 @@ import asyncio
 import importlib
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -89,10 +90,10 @@ async def test_a_tmux_socket_attaches_with_todays_tmux_argv(
 
 async def test_a_rex_address_attaches_with_the_viewer(
     main: ModuleType,
-    launch_rex_terminal: Any,
+    launch_rex_terminal: Callable[..., RexAddress],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    address: RexAddress = launch_rex_terminal(["/bin/sh", "-c", "exec sleep 60"])
+    address = launch_rex_terminal(["/bin/sh", "-c", "exec sleep 60"])
 
     argv = await spawned_argv(main, address.address_file, monkeypatch)
 
@@ -109,11 +110,11 @@ def attach_available(main: ModuleType, socket_path: Path) -> bool:
 
 def test_attaching_a_rex_terminal_needs_no_tmux(
     main: ModuleType,
-    launch_rex_terminal: Any,
+    launch_rex_terminal: Callable[..., RexAddress],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    address: RexAddress = launch_rex_terminal(["/bin/sh", "-c", "exec sleep 60"])
+    address = launch_rex_terminal(["/bin/sh", "-c", "exec sleep 60"])
     socket_path = tmp_path / "tmux.sock"
     socket_path.write_text("")
     monkeypatch.setattr(main.shutil, "which", lambda _name: None)

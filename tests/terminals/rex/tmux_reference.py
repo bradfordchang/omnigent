@@ -15,7 +15,12 @@ from omnigent.inner.terminal import _tmux_command_sequence, _tmux_managed_option
 
 @contextlib.contextmanager
 def tmux_pane(
-    tmux: str, command: list[str], *, columns: int, rows: int, keep: bool = False
+    tmux: str,
+    command: list[str],
+    *,
+    columns: int = 80,
+    rows: int = 24,
+    keep: bool = False,
 ) -> Iterator[str]:
     """A private tmux server running ``command`` in session ``main``; yields its socket.
 

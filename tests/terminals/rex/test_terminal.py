@@ -6,28 +6,21 @@ configured as omnigent configures it, delivers for the same program.
 
 from __future__ import annotations
 
-import contextlib
 import re
-import shlex
-import shutil
 import subprocess
-import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from omnigent.inner.terminal import _tmux_command_sequence, _tmux_managed_option_commands
 from omnigent.terminals.rex.address import RexAddress, RexTerminalGone
 from omnigent.terminals.rex.control import RexRequestTooLarge, call_sync
 from omnigent.terminals.rex.terminal import (
     PaneSize,
-    RexLaunchSpec,
     close,
-    launch,
     pane_process,
     pane_size,
     paste,
@@ -40,6 +33,7 @@ from omnigent.terminals.rex.terminal import (
 )
 from tests._helpers.polling import poll_until
 from tests._helpers.rex_server import RexServer
+from tests.terminals.rex.tmux_reference import tmux_pane
 
 # What Rex sets in every block to describe the terminal, as tmux sets TERM and TMUX.
 REX_FORCED_VARIABLES = {
@@ -62,62 +56,6 @@ RAW_CAPTURE = 'stty raw -echo; exec cat > "$0"'
 BRACKETED_RAW_CAPTURE = f"printf '\\033[?2004h'; {RAW_CAPTURE}"
 
 Launch = Callable[..., RexAddress]
-
-
-@pytest.fixture
-def launch_terminal(rex_endpoint: str, tmp_path: Path) -> Iterator[Launch]:
-    """Launch terminals into a throwaway server and close them after the test."""
-    addresses: list[RexAddress] = []
-
-    def launch_one(argv: list[str], endpoint: str = rex_endpoint, **options: Any) -> RexAddress:
-        spec = RexLaunchSpec(
-            argv=argv,
-            env=options.pop("env", {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}),
-            cwd=options.pop("cwd", tmp_path),
-            label=f"omnigent/test:{uuid.uuid4().hex[:8]}",
-            window_label="test",
-            **options,
-        )
-        address_file = tmp_path / f"rex-address-{len(addresses)}.json"
-        address = launch(address_file, spec, endpoint=endpoint)
-        addresses.append(address)
-        return address
-
-    yield launch_one
-    for address in addresses:
-        close(address)
-
-
-@pytest.fixture(scope="module")
-def tmux_binary() -> str:
-    found = shutil.which("tmux")
-    if found is None:
-        pytest.skip("the differential needs real tmux")
-    return found
-
-
-@contextlib.contextmanager
-def tmux_pane(
-    tmux: str, command: list[str], *, columns: int = 80, rows: int = 24
-) -> Iterator[list[str]]:
-    """A private tmux server set up as omnigent sets up its own, running ``command``."""
-    directory = Path(tempfile.mkdtemp(prefix="tmx-", dir="/tmp"))
-    base = [tmux, "-S", str(directory / "t.sock"), "-f", "/dev/null"]
-    new_session = ["new-session", "-d", "-s", "main", "-x", str(columns), "-y", str(rows)]
-    sequence = [*_tmux_managed_option_commands(10000), [*new_session, shlex.join(command)]]
-    # SHELL is the shell tmux runs the command with; the user's could print to the pane.
-    environment = {
-        "PATH": "/usr/bin:/bin",
-        "LANG": "C.UTF-8",
-        "HOME": str(directory),
-        "SHELL": "/bin/sh",
-    }
-    subprocess.run([*base, *_tmux_command_sequence(sequence)], check=True, env=environment)
-    try:
-        yield base
-    finally:
-        subprocess.run([*base, "kill-server"], capture_output=True, check=False)
-        shutil.rmtree(directory, ignore_errors=True)
 
 
 def captured(capture: Path, ends_with: bytes) -> bytes:
@@ -145,7 +83,7 @@ def wait_for_exit(address: RexAddress) -> None:
 
 
 def test_the_program_gets_exactly_the_requested_env_and_cwd_with_no_value_in_any_argv(
-    launch_terminal: Launch, tmp_path: Path
+    launch_rex_terminal: Launch, tmp_path: Path
 ) -> None:
     secret = f"secret-{uuid.uuid4().hex}"
     requested = {
@@ -157,7 +95,7 @@ def test_the_program_gets_exactly_the_requested_env_and_cwd_with_no_value_in_any
     workdir = tmp_path / "work"
     workdir.mkdir()
 
-    address = launch_terminal(
+    address = launch_rex_terminal(
         ["/usr/bin/env"], env=requested, cwd=workdir, keep_after_exit=True, start_on_attach=True
     )
     trampoline = _command_line(pane_process(address).pane_pid)
@@ -166,13 +104,15 @@ def test_the_program_gets_exactly_the_requested_env_and_cwd_with_no_value_in_any
     wait_for_exit(address)
     screen = read_screen(address, history_rows=None, join_wrapped=True)
     environment = dict(line.split("=", 1) for line in screen.splitlines() if "=" in line)
-    cwd = launch_terminal(["/bin/pwd", "-P"], cwd=workdir, keep_after_exit=True)
+    cwd = launch_rex_terminal(["/bin/pwd", "-P"], cwd=workdir, keep_after_exit=True)
     wait_for_exit(cwd)
 
     assert "launch_trampoline" in trampoline
     assert secret not in every_command_line
     assert not Path(trampoline.split()[-1]).exists()
-    assert {k: v for k, v in environment.items() if k not in REX_FORCED_VARIABLES} == {
+    assert {
+        name: value for name, value in environment.items() if name not in REX_FORCED_VARIABLES
+    } == {
         **requested,
         "PWD": str(workdir),
     }
@@ -187,9 +127,9 @@ def test_the_program_gets_exactly_the_requested_env_and_cwd_with_no_value_in_any
     ids=["exit-7", "sigterm", "sigkill"],
 )
 def test_a_kept_terminal_reports_how_its_program_ended(
-    launch_terminal: Launch, script: str, exit_status: int | None, exit_signal: str | None
+    launch_rex_terminal: Launch, script: str, exit_status: int | None, exit_signal: str | None
 ) -> None:
-    address = launch_terminal(
+    address = launch_rex_terminal(
         ["/bin/sh", "-c", f"echo last words; {script}"], keep_after_exit=True
     )
 
@@ -200,8 +140,8 @@ def test_a_kept_terminal_reports_how_its_program_ended(
     assert "last words" in read_screen(address)
 
 
-def test_a_terminal_not_kept_after_exit_is_gone(launch_terminal: Launch) -> None:
-    address = launch_terminal(["/bin/sh", "-c", "exit 3"], keep_after_exit=False)
+def test_a_terminal_not_kept_after_exit_is_gone(launch_rex_terminal: Launch) -> None:
+    address = launch_rex_terminal(["/bin/sh", "-c", "exit 3"], keep_after_exit=False)
 
     poll_until(lambda: _raises_gone(lambda: pane_process(address)), timeout_s=10, interval_s=0.05)
 
@@ -211,10 +151,10 @@ def test_a_terminal_not_kept_after_exit_is_gone(launch_terminal: Launch) -> None
 
 
 def test_start_on_attach_holds_the_program_until_the_gate_is_released(
-    launch_terminal: Launch, tmp_path: Path
+    launch_rex_terminal: Launch, tmp_path: Path
 ) -> None:
     marker = tmp_path / "started"
-    address = launch_terminal(
+    address = launch_rex_terminal(
         ["/bin/sh", "-c", 'touch "$0"; exec sleep 600', str(marker)], start_on_attach=True
     )
     assert address.start_gate is not None
@@ -230,9 +170,9 @@ def test_start_on_attach_holds_the_program_until_the_gate_is_released(
 
 
 def test_after_a_restart_every_operation_says_gone_and_types_nothing(
-    restoring_rex_server: RexServer, launch_terminal: Launch, tmp_path: Path
+    restoring_rex_server: RexServer, launch_rex_terminal: Launch, tmp_path: Path
 ) -> None:
-    address = launch_terminal(["/bin/cat"], endpoint=restoring_rex_server.endpoint)
+    address = launch_rex_terminal(["/bin/cat"], endpoint=restoring_rex_server.endpoint)
     marker = tmp_path / "typed-into-the-restored-shell"
 
     restoring_rex_server.restart()
@@ -255,17 +195,18 @@ def test_after_a_restart_every_operation_says_gone_and_types_nothing(
 
 
 def test_a_visible_read_after_a_clear_shows_only_the_screen_as_tmux_does(
-    launch_terminal: Launch, tmux_binary: str
+    launch_rex_terminal: Launch, tmux_binary: str
 ) -> None:
     script = (
         'i=1; while [ $i -le 40 ]; do echo "scroll $i"; i=$((i+1)); done; '
         "printf '\\033[2J\\033[H'; printf 'after clear  \\n\\033[31mred\\033[0m text\\n'; "
         "exec sleep 600"
     )
-    address = launch_terminal(["/bin/sh", "-c", script], columns=30, rows=8)
+    address = launch_rex_terminal(["/bin/sh", "-c", script], columns=30, rows=8)
 
     screen = wait_for_screen(address, "red text")
-    with tmux_pane(tmux_binary, ["/bin/sh", "-c", script], columns=30, rows=8) as tmux:
+    with tmux_pane(tmux_binary, ["/bin/sh", "-c", script], columns=30, rows=8) as socket:
+        tmux = [tmux_binary, "-S", socket]
         poll_until(lambda: "red text" in _tmux_capture(tmux), timeout_s=10, interval_s=0.05)
         tmux_screen = _tmux_capture(tmux)
 
@@ -274,18 +215,19 @@ def test_a_visible_read_after_a_clear_shows_only_the_screen_as_tmux_does(
 
 
 def test_cells_a_program_skips_with_cursor_moves_read_as_spaces_as_tmux_does(
-    launch_terminal: Launch, tmux_binary: str
+    launch_rex_terminal: Launch, tmux_binary: str
 ) -> None:
     # Claude Code's renderer moves the cursor over blank cells instead of printing spaces.
     script = (
         "printf 'Claude\\033[1CCode\\033[3Cv2\\n\\033[4C? for shortcuts\\n"
         "\\033[31mred\\033[2Cgap\\033[0m\\n'; exec sleep 600"
     )
-    address = launch_terminal(["/bin/sh", "-c", script], columns=40, rows=6)
+    address = launch_rex_terminal(["/bin/sh", "-c", script], columns=40, rows=6)
 
     screen = wait_for_screen(address, "gap")
     colored = read_screen(address, escapes=True)
-    with tmux_pane(tmux_binary, ["/bin/sh", "-c", script], columns=40, rows=6) as tmux:
+    with tmux_pane(tmux_binary, ["/bin/sh", "-c", script], columns=40, rows=6) as socket:
+        tmux = [tmux_binary, "-S", socket]
         poll_until(lambda: "gap" in _tmux_capture(tmux), timeout_s=10, interval_s=0.05)
         tmux_screen = _tmux_capture(tmux)
 
@@ -294,13 +236,13 @@ def test_cells_a_program_skips_with_cursor_moves_read_as_spaces_as_tmux_does(
     assert "red  gap" in re.sub(r"\x1b\[[0-9;]*m", "", colored)
 
 
-def test_reads_page_through_two_megabytes_of_scrollback(launch_terminal: Launch) -> None:
+def test_reads_page_through_two_megabytes_of_scrollback(launch_rex_terminal: Launch) -> None:
     line = "x" * 88
     script = (
         f"i=0; while [ $i -lt 20000 ]; do printf 'line %06d {line}\\n' $i; i=$((i+1)); done; "
         "echo done; exec sleep 600"
     )
-    address = launch_terminal(["/bin/sh", "-c", script], columns=120, rows=10)
+    address = launch_rex_terminal(["/bin/sh", "-c", script], columns=120, rows=10)
 
     visible = wait_for_screen(address, "done")
     history = read_screen(address, history_rows=None).splitlines()
@@ -316,9 +258,9 @@ def test_reads_page_through_two_megabytes_of_scrollback(launch_terminal: Launch)
     assert some_history == [f"line {n:06d} {line}" for n in range(19987, 20000)] + ["done", ""]
 
 
-def test_join_wrapped_joins_a_soft_wrapped_line(launch_terminal: Launch) -> None:
+def test_join_wrapped_joins_a_soft_wrapped_line(launch_rex_terminal: Launch) -> None:
     token = "https://example.com/" + "a" * 40
-    address = launch_terminal(["/bin/sh", "-c", f"echo {token}; exec sleep 600"], columns=20)
+    address = launch_rex_terminal(["/bin/sh", "-c", f"echo {token}; exec sleep 600"], columns=20)
 
     wrapped = wait_for_screen(address, "aaaa")
     joined = read_screen(address, join_wrapped=True)
@@ -327,8 +269,8 @@ def test_join_wrapped_joins_a_soft_wrapped_line(launch_terminal: Launch) -> None
     assert token in joined.splitlines()
 
 
-def test_escapes_keep_colors(launch_terminal: Launch) -> None:
-    address = launch_terminal(
+def test_escapes_keep_colors(launch_rex_terminal: Launch) -> None:
+    address = launch_rex_terminal(
         ["/bin/sh", "-c", "printf '\\033[31mwarning\\033[0m\\n'; exec sleep 600"]
     )
 
@@ -340,17 +282,18 @@ def test_escapes_keep_colors(launch_terminal: Launch) -> None:
 
 
 def test_every_key_name_arrives_as_the_bytes_tmux_sends(
-    launch_terminal: Launch, tmux_binary: str, tmp_path: Path
+    launch_rex_terminal: Launch, tmux_binary: str, tmp_path: Path
 ) -> None:
     # "#" separates the keys; "hello" and "bye" are words tmux types as text.
     names = ["hello", *OMNIGENT_KEY_NAMES, "bye"]
     words = [part for name in names for part in (name, "#")]
     rex_capture, tmux_capture = tmp_path / "rex.bin", tmp_path / "tmux.bin"
-    address = launch_terminal(["/bin/sh", "-c", RAW_CAPTURE, str(rex_capture)])
+    address = launch_rex_terminal(["/bin/sh", "-c", RAW_CAPTURE, str(rex_capture)])
     poll_until(rex_capture.exists, timeout_s=10, interval_s=0.02)
 
     send_keys(address, words)
-    with tmux_pane(tmux_binary, ["/bin/sh", "-c", RAW_CAPTURE, str(tmux_capture)]) as tmux:
+    with tmux_pane(tmux_binary, ["/bin/sh", "-c", RAW_CAPTURE, str(tmux_capture)]) as socket:
+        tmux = [tmux_binary, "-S", socket]
         poll_until(tmux_capture.exists, timeout_s=10, interval_s=0.02)
         subprocess.run([*tmux, "send-keys", "-t", "main", *words], check=True)
         tmux_bytes = captured(tmux_capture, b"bye#").split(b"#")
@@ -367,17 +310,18 @@ def test_every_key_name_arrives_as_the_bytes_tmux_sends(
 
 @pytest.mark.parametrize("program_enabled_it", [True, False], ids=["mode-on", "mode-off"])
 def test_a_bracketed_paste_arrives_once_as_tmux_paste_buffer_p_sends_it(
-    launch_terminal: Launch, tmux_binary: str, tmp_path: Path, program_enabled_it: bool
+    launch_rex_terminal: Launch, tmux_binary: str, tmp_path: Path, program_enabled_it: bool
 ) -> None:
     text = "first line\nsecond line\r\n  third é\n"
     capture_program = BRACKETED_RAW_CAPTURE if program_enabled_it else RAW_CAPTURE
     rex_capture, tmux_capture = tmp_path / "rex.bin", tmp_path / "tmux.bin"
-    address = launch_terminal(["/bin/sh", "-c", capture_program, str(rex_capture)])
+    address = launch_rex_terminal(["/bin/sh", "-c", capture_program, str(rex_capture)])
     poll_until(rex_capture.exists, timeout_s=10, interval_s=0.02)
 
     paste(address, text, bracketed=True)
     send_text(address, "#")
-    with tmux_pane(tmux_binary, ["/bin/sh", "-c", capture_program, str(tmux_capture)]) as tmux:
+    with tmux_pane(tmux_binary, ["/bin/sh", "-c", capture_program, str(tmux_capture)]) as socket:
+        tmux = [tmux_binary, "-S", socket]
         poll_until(tmux_capture.exists, timeout_s=10, interval_s=0.02)
         subprocess.run([*tmux, "load-buffer", "-b", "p", "-"], input=text.encode(), check=True)
         subprocess.run([*tmux, "paste-buffer", "-p", "-d", "-b", "p", "-t", "main"], check=True)
@@ -392,10 +336,10 @@ def test_a_bracketed_paste_arrives_once_as_tmux_paste_buffer_p_sends_it(
 
 
 def test_an_unbracketed_paste_is_never_wrapped_and_a_huge_paste_is_refused(
-    launch_terminal: Launch, tmp_path: Path
+    launch_rex_terminal: Launch, tmp_path: Path
 ) -> None:
     capture = tmp_path / "rex.bin"
-    address = launch_terminal(["/bin/sh", "-c", BRACKETED_RAW_CAPTURE, str(capture)])
+    address = launch_rex_terminal(["/bin/sh", "-c", BRACKETED_RAW_CAPTURE, str(capture)])
     poll_until(capture.exists, timeout_s=10, interval_s=0.02)
 
     with pytest.raises(RexRequestTooLarge):
@@ -405,8 +349,8 @@ def test_an_unbracketed_paste_is_never_wrapped_and_a_huge_paste_is_refused(
     assert captured(capture, b"two\r") == b"one\rtwo\r"
 
 
-def test_resize_changes_the_reported_size(launch_terminal: Launch) -> None:
-    address = launch_terminal(["/bin/cat"])
+def test_resize_changes_the_reported_size(launch_rex_terminal: Launch) -> None:
+    address = launch_rex_terminal(["/bin/cat"])
 
     resized = resize(address, 100, 30)
 
@@ -414,9 +358,9 @@ def test_resize_changes_the_reported_size(launch_terminal: Launch) -> None:
 
 
 def test_the_window_label_shows_in_the_session_view(
-    launch_terminal: Launch, rex_endpoint: str
+    launch_rex_terminal: Launch, rex_endpoint: str
 ) -> None:
-    address = launch_terminal(["/bin/cat"])
+    address = launch_rex_terminal(["/bin/cat"])
 
     set_window_label(address, "omnigent: build agent")
 
@@ -429,8 +373,8 @@ def test_the_window_label_shows_in_the_session_view(
     assert [window["label"] for window in view["windows"]] == ["omnigent: build agent"]
 
 
-def test_close_is_idempotent_and_leaves_no_launch_spec(launch_terminal: Launch) -> None:
-    address = launch_terminal(["/bin/cat"])
+def test_close_is_idempotent_and_leaves_no_launch_spec(launch_rex_terminal: Launch) -> None:
+    address = launch_rex_terminal(["/bin/cat"])
 
     close(address)
     close(address)
