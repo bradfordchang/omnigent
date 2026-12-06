@@ -162,6 +162,34 @@ def test_keys_reach_the_program_while_the_users_terminal_reads_nothing(
         child.close(force=True)
 
 
+def test_a_viewer_whose_terminal_reads_nothing_still_ends_and_puts_the_terminal_back(
+    launch_rex_terminal: Callable[..., RexAddress],
+) -> None:
+    address = launch_rex_terminal(["/bin/sh", "-c", "seq 1 20000; exec cat"])
+    shows_on_rex(address, "20000")
+    argv = viewer(address)
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "TERM": "xterm-256color",
+    }
+    child = pexpect.spawn(argv[0], argv[1:], dimensions=(24, 80), env=environment)
+    try:
+        # The seed is far larger than a terminal's buffer. Once it starts to arrive,
+        # nothing more is read, so the rest of it backs up behind the viewer.
+        unread_after = 4096
+        while unread_after > 0:
+            unread_after -= len(child.read_nonblocking(size=unread_after, timeout=_TIMEOUT_S))
+        assert not termios.tcgetattr(child.child_fd)[3] & termios.ICANON
+
+        child.kill(signal.SIGTERM)
+
+        poll_until(lambda: not child.isalive(), timeout_s=_TIMEOUT_S, interval_s=0.05)
+        assert termios.tcgetattr(child.child_fd)[3] & termios.ICANON
+    finally:
+        child.close(force=True)
+
+
 def test_the_terminal_takes_the_size_of_the_users_window(
     launch_rex_terminal: Callable[..., RexAddress],
     user_terminals: Callable[..., UserTerminal],

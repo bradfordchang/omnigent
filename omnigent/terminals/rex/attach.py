@@ -21,12 +21,14 @@ import contextlib
 import enum
 import logging
 import os
+import queue
 import signal
 import sys
 import termios
+import threading
 import tty
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -48,6 +50,8 @@ from omnigent.terminals.rex.screen_stream import (
 _TITLE_PUSH: Final = b"\x1b[22;0t"
 _TITLE_POP: Final = b"\x1b[23;0t"
 _READ_BYTES: Final = 65536
+# How long putting the user's terminal back waits for output it has not read yet.
+_RESTORE_WAIT_S: Final = 2.0
 
 
 class AttachEnd(enum.Enum):
@@ -118,10 +122,10 @@ class _Viewer:
         self._resizes: set[asyncio.Task[None]] = set()
         # One thread writes the user's terminal, in order, so a terminal slow to read
         # holds up the program's output but not the keys the user types.
-        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rex-attach-output")
+        self._writer = _Writer(stdout_fd)
 
     def _write(self, data: bytes) -> Future[None]:
-        return self._writer.submit(_write_all, self._stdout, data)
+        return self._writer.write(data)
 
     async def run(self) -> Ended:
         loop = asyncio.get_running_loop()
@@ -141,7 +145,6 @@ class _Viewer:
             return ended
         finally:
             restore()
-            self._writer.shutdown(wait=False)
             for signum in handled:
                 loop.remove_signal_handler(signum)
 
@@ -210,11 +213,36 @@ class _Viewer:
             task.add_done_callback(self._resizes.discard)
 
     def _restore(self, modes: list[Any]) -> None:
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, TimeoutError):
             # After the program's output already queued, as the terminal must end on it.
-            self._write(self._output.reset() + _TITLE_POP).result()
+            # Bounded, so a terminal that reads nothing still gets its modes back.
+            self._write(self._output.reset() + _TITLE_POP).result(_RESTORE_WAIT_S)
         with contextlib.suppress(termios.error, OSError):
             termios.tcsetattr(self._stdin, termios.TCSANOW, modes)
+
+
+class _Writer:
+    """Writes to the user's terminal in order, on a thread that never holds up the exit."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._pending: queue.SimpleQueue[tuple[bytes, Future[None]]] = queue.SimpleQueue()
+        threading.Thread(target=self._run, name="rex-attach-output", daemon=True).start()
+
+    def write(self, data: bytes) -> Future[None]:
+        written: Future[None] = Future()
+        self._pending.put((data, written))
+        return written
+
+    def _run(self) -> None:
+        while True:
+            data, written = self._pending.get()
+            try:
+                _write_all(self._fd, data)
+            except OSError as error:
+                written.set_exception(error)
+            else:
+                written.set_result(None)
 
 
 def _once(action: Callable[[], None]) -> Callable[[], None]:
@@ -265,7 +293,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     # A log line would paint over the program's screen.
     logging.getLogger().addHandler(logging.NullHandler())
     ended = asyncio.run(attach(arguments.address_file))
-    print(ended.message(), file=sys.stdout if ended.reason.status == 0 else sys.stderr)
+    stream = sys.stdout if ended.reason.status == 0 else sys.stderr
+    try:
+        _Writer(stream.fileno()).write(f"{ended.message()}\n".encode()).result(_RESTORE_WAIT_S)
+    except (OSError, TimeoutError):
+        # The terminal reads nothing, so leave without the line or a flush it cannot take.
+        os._exit(ended.reason.status)
     return ended.reason.status
 
 
