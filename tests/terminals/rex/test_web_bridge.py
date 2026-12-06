@@ -442,6 +442,9 @@ COPY_ON_INPUT = (
     "    sys.stdout.write('\\x1b]52;c;' + base64.b64encode(text.encode()).decode() + '\\x07')\n"
     "    sys.stdout.flush()\n"
     "copy('unprompted')\n"
+    # Rex reports a copy as an event apart from the output; let it land before any typing.
+    "time.sleep(0.5)\n"
+    "print('settled', flush=True)\n"
     "for line in sys.stdin: copy(line.strip() * int(sys.argv[2]))\n"
 )
 
@@ -470,7 +473,7 @@ async def test_a_program_copy_reaches_only_the_browser_that_typed(
         attached(address.address_file) as watcher,
         attached(address.address_file, read_only=True) as viewer,
     ):
-        await received(typist, b"\x1b]52;c;" + base64.b64encode(b"unprompted"))
+        await received(typist, b"settled")
         typist.type(b"copy me\r")
         viewer.type(b"viewer\r")
         await received(typist, sequence_end)
