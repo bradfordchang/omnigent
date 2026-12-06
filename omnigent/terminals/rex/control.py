@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import itertools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Self
@@ -45,6 +45,15 @@ class RexConnectionClosed(RexError):
         if closed.rcvd is None:
             return cls(None, "")
         return cls(closed.rcvd.code, closed.rcvd.reason)
+
+
+class RexRequestTooLarge(RexError, ValueError):
+    """A request is larger than the server's message limit, so it was not sent."""
+
+    def __init__(self, method: str, size: int, limit: int) -> None:
+        super().__init__(f"{method} request of {size} bytes exceeds the {limit}-byte limit")
+        self.size = size
+        self.limit = limit
 
 
 @dataclass(frozen=True)
@@ -135,7 +144,7 @@ class RexControlConnection:
         request_id = str(next(self._request_ids))
         message = build_request(request_id, method, payload)
         if len(message.encode()) > self.welcome.max_message_bytes:
-            raise ValueError(f"{method} request is larger than the server's message limit")
+            raise RexRequestTooLarge(method, len(message.encode()), self.welcome.max_message_bytes)
         future: asyncio.Future[JsonObject] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         try:
@@ -253,9 +262,18 @@ def call_sync(
                     await control.attach(attach_session_id)
                 return await control.call(method, payload)
 
+    return run_sync(call_once())
+
+
+def run_sync[T](coroutine: Coroutine[Any, Any, T]) -> T:
+    """Run a coroutine to completion for a synchronous caller.
+
+    When the calling thread already runs an event loop, the coroutine runs on a
+    worker thread while that loop waits blocked.
+    """
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(call_once())
+        return asyncio.run(coroutine)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
-        return worker.submit(asyncio.run, call_once()).result()
+        return worker.submit(asyncio.run, coroutine).result()
