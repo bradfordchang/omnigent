@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import itertools
+import logging
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from types import TracebackType
@@ -29,6 +30,11 @@ from omnigent.terminals.rex.protocol import (
     parse_welcome,
 )
 from omnigent.version import VERSION
+
+# websockets logs every frame at DEBUG, typed text and screen contents included, so
+# Rex connections log through a logger that never enables DEBUG.
+WIRE_LOGGER = logging.getLogger(f"{__name__}.wire")
+WIRE_LOGGER.setLevel(logging.INFO)
 
 
 class RexConnectionClosed(RexError):
@@ -123,6 +129,7 @@ class RexControlConnection:
             subprotocols=[Subprotocol(CONTROL_SUBPROTOCOL)],
             compression=None,
             max_size=None,
+            logger=WIRE_LOGGER,
         )
         try:
             await websocket.send(build_control_hello(name=client_name, version=client_version))

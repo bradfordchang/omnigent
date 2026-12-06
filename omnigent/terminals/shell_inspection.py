@@ -279,6 +279,7 @@ def inspect_shell(
     launchers: Sequence[LauncherStep] = (),
     shell_identity: FileIdentity | None = None,
     identity_of: Callable[[int], FileIdentity | None] = process_file_identity,
+    shared_server: bool = False,
 ) -> ShellInspection:
     """Decide whether the pane's login shell is idle, from one ``ps`` snapshot.
 
@@ -289,9 +290,9 @@ def inspect_shell(
     other layout answers unknown, such as a program that replaced the shell, even one that
     renamed itself ``bash`` or a copy of another program named bash. So does any other live
     process on the pane's tmux server, in another pane or window, since closing the terminal
-    ends the whole server. The shell is idle when nothing runs under it and nothing else runs
-    anywhere under the pane. A sandbox's namespace init adopts work its shell left running,
-    and closing the pane ends that too.
+    ends the whole server, unless ``shared_server`` says it doesn't. The shell is idle when
+    nothing runs under it and nothing else runs anywhere under the pane. A sandbox's namespace
+    init adopts work its shell left running, and closing the pane ends that too.
 
     Idle means no other process, not that the shell waits at its prompt: a loop of shell
     builtins, such as ``while :; do :; done``, starts no process and reads idle.
@@ -307,6 +308,8 @@ def inspect_shell(
     :param identity_of: The file a pid runs, e.g. :func:`process_file_identity`. The shell's
         must be ``shell_identity``, since a process can give itself any ``comm`` and a copy of
         another program can carry a shell's name.
+    :param shared_server: The server also runs other terminals and closing this one ends only
+        the pane's own tree, as with a Rex server, so its other children don't count.
     :returns: The inspection; only names and counts, never a row.
     """
     rows = _parse(snapshot)
@@ -325,7 +328,7 @@ def inspect_shell(
     # Closing the terminal ends its whole tmux server, including work in other windows.
     # tmux can retain an exited window's zombie, but a zombie leader may still have live
     # threads (ps's `l` flag). Only unthreaded zombies are safe to ignore.
-    if any(
+    if not shared_server and any(
         row.pid != pane.pid and (not row.stat.startswith("Z") or "l" in row.stat)
         for row in children.get(tmux_server_pid, [])
     ):
@@ -476,27 +479,69 @@ async def read_pane_shell(
         :func:`sandbox_launchers`.
     :returns: The inspection.
     """
+
+    async def tmux_pids(path: str) -> tuple[int, int] | None:
+        pids = await _run(
+            [*tmux_command, "display-message", "-p", "-t", target, "#{pid} #{pane_pid}"], path
+        )
+        fields = pids.split()
+        if len(fields) != 2 or not all(field.isascii() and field.isdigit() for field in fields):
+            return None
+        return int(fields[0]), int(fields[1])
+
+    return await _read_shell(tmux_pids, shell_command, launchers, shared_server=False)
+
+
+async def read_block_shell(
+    server_pid: int,
+    pane_pid: int,
+    shell_command: str,
+    launchers: Sequence[LauncherStep] = (),
+) -> ShellInspection:
+    """Inspect one Rex block's shell from one ``ps`` snapshot.
+
+    The Rex server runs other terminals' blocks too, and those don't count.
+
+    :param server_pid: The Rex server's pid, the parent of the block's program.
+    :param pane_pid: The block's program, from Rex's process report.
+    :param shell_command: The terminal's configured command, e.g. ``"zsh"``.
+    :param launchers: The framework's launchers between the pane and the shell, from
+        :func:`sandbox_launchers`.
+    :returns: The inspection.
+    """
+
+    async def block_pids(_path: str) -> tuple[int, int]:
+        return server_pid, pane_pid
+
+    return await _read_shell(block_pids, shell_command, launchers, shared_server=True)
+
+
+async def _read_shell(
+    read_pids: Callable[[str], Awaitable[tuple[int, int] | None]],
+    shell_command: str,
+    launchers: Sequence[LauncherStep],
+    *,
+    shared_server: bool,
+) -> ShellInspection:
     path = trusted_search_path()
     ps = shutil.which("ps", path=path)
     if ps is None:
         return UNKNOWN
 
     async def read() -> ShellInspection:
-        pids = await _run(
-            [*tmux_command, "display-message", "-p", "-t", target, "#{pid} #{pane_pid}"], path
-        )
-        fields = pids.split()
-        if len(fields) != 2 or not all(field.isascii() and field.isdigit() for field in fields):
+        pids = await read_pids(path)
+        if pids is None:
             return UNKNOWN
         snapshot = await _run([ps, "-e", "-o", PS_COLUMNS], path)
         return inspect_shell(
             snapshot,
-            tmux_server_pid=int(fields[0]),
-            pane_pid=int(fields[1]),
+            tmux_server_pid=pids[0],
+            pane_pid=pids[1],
             shell_command=shell_command,
             launchers=launchers,
             shell_identity=configured_shell_identity(shell_command, path),
             identity_of=process_file_identity,
+            shared_server=shared_server,
         )
 
     try:

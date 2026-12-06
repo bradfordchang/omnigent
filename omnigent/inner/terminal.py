@@ -37,6 +37,11 @@ from omnigent.errors import ErrorCode, OmnigentError
 from omnigent.native import owner_claim
 from omnigent.process_logging import redact_log_text
 from omnigent.runner.identity import strip_runner_auth_secrets
+from omnigent.util.multiplexer import (
+    TerminalBackendKind,
+    configured_terminal_backend,
+    rex_address_file,
+)
 from omnigent.util.tmux_compat import tmux_unavailable_reason
 
 if TYPE_CHECKING:
@@ -972,6 +977,23 @@ def _require_supported_tmux() -> None:
         raise TmuxUnavailableError(reason)
 
 
+def _require_terminal_backend() -> TerminalBackendKind:
+    """Return the configured backend once this host can run it; a bad value fails like tmux."""
+    try:
+        backend = configured_terminal_backend()
+    except ValueError as exc:
+        raise TmuxUnavailableError(str(exc)) from exc
+    if backend == "tmux":
+        _require_supported_tmux()
+    else:
+        from omnigent.terminals.rex.server import rex_unavailable_reason
+
+        reason = rex_unavailable_reason()
+        if reason is not None:
+            raise TmuxUnavailableError(reason)
+    return backend
+
+
 def _process_alive(pid: int) -> bool:
     """
     Return whether a process with *pid* currently exists.
@@ -1036,12 +1058,18 @@ def reap_orphaned_terminals() -> int:
 
     :returns: The number of orphaned instance dirs reaped.
     """
-    if not _tmux_available():
-        return 0
+    tmux_available = _tmux_available()
     reaped = 0
     for entry in _terminals_tmp_root().glob(f"{_TERMINAL_DIR_PREFIX}*"):
         claim = owner_claim.read_owner_claim(entry)
         if claim is None or not owner_claim.owner_is_gone(claim, process_alive=_process_alive):
+            continue
+        if rex_address_file(entry).parent.is_dir():
+            from omnigent.terminals.rex.instance import reap_orphaned_rex_terminal
+
+            reaped += int(reap_orphaned_rex_terminal(entry, claim.pid))
+            continue
+        if not tmux_available:
             continue
         socket_path = entry / "tmux.sock"
         had_socket = socket_path.exists()
@@ -1944,6 +1972,12 @@ class TerminalInstance:
                 "--",
                 *inner_cmd,
             ]
+        await self._start_pane(inner_cmd, env, host_cwd)
+        self.running = True
+        self.launch_cwd = effective_cwd
+
+    async def _start_pane(self, inner_cmd: list[str], env: dict[str, str], host_cwd: str) -> None:
+        """Start a private tmux server running ``inner_cmd`` in its one pane."""
         inner_str = shlex.join(inner_cmd)
         # Encoded as subprocess arguments are, so undecodable filename bytes
         # (surrogate escapes) survive both the size check and the script.
@@ -2044,9 +2078,6 @@ class TerminalInstance:
                 await asyncio.to_thread(self._clipboard_bridge.close)
             raise
 
-        self.running = True
-        self.launch_cwd = effective_cwd
-
     async def send(
         self,
         text: str | None = None,
@@ -2076,6 +2107,10 @@ class TerminalInstance:
         # The pane is about to repaint, so pull a quiesced watcher back to its
         # base interval before the output arrives rather than after.
         self.wake_idle_watcher()
+        return await self._send_input(text, keys)
+
+    async def _send_input(self, text: str | None, keys: str) -> TerminalResult:
+        """Type ``text``, then press each space-separated tmux key name in ``keys``."""
         try:
             if text:
                 for start in range(0, len(text), _SEND_KEYS_LITERAL_CHARS_PER_CALL):
@@ -2115,7 +2150,10 @@ class TerminalInstance:
         """
         if not self.running:
             return {"error": "Terminal is not running"}
+        return await self._read_pane(scrollback, join_wrapped)
 
+    async def _read_pane(self, scrollback: int, join_wrapped: bool) -> TerminalResult:
+        """Capture the screen and ``scrollback`` lines above it, as :meth:`read` returns."""
         args = ["capture-pane", "-t", self.tmux_target, "-p"]
         if join_wrapped:
             args.append("-J")
@@ -2305,14 +2343,7 @@ class TerminalInstance:
             # independent.
             await self._stop_idle_watcher()
             self._stop_idle_watcher_thread()
-
-            # The watcher and is_alive() both set ``running=False`` when they
-            # observe a failure. A private socket can still belong to a live tmux
-            # server (or a remain-on-exit pane), so cleanup must not trust that
-            # advisory flag before issuing kill-server.
-            if self.running or self.socket_path.exists():
-                with contextlib.suppress(RuntimeError):
-                    await self._tmux("kill-server")
+            await self._stop_pane()
             self.running = False
 
             if self._clipboard_bridge is not None:
@@ -2324,6 +2355,16 @@ class TerminalInstance:
                     asyncio.to_thread(self._close_resources)
                 )
             await asyncio.shield(self._resource_cleanup_task)
+
+    async def _stop_pane(self) -> None:
+        """Kill this instance's private tmux server if it may still be running."""
+        # The watcher and is_alive() both set ``running=False`` when they
+        # observe a failure. A private socket can still belong to a live tmux
+        # server (or a remain-on-exit pane), so cleanup must not trust that
+        # advisory flag before issuing kill-server.
+        if self.running or self.socket_path.exists():
+            with contextlib.suppress(RuntimeError):
+                await self._tmux("kill-server")
 
     def _close_resources(self) -> None:
         """Finish revocation and file cleanup even if the async owner times out."""
@@ -2411,13 +2452,7 @@ class TerminalInstance:
                 return
             started_at = time.monotonic()
             try:
-                snapshot = await self._tmux_output(
-                    "capture-pane",
-                    "-t",
-                    self.tmux_target,
-                    "-p",
-                    "-e",
-                )
+                snapshot = await self._capture_pane_snapshot()
             except _TmuxProcessStartError as exc:
                 logger.warning(
                     "tmux capture-pane probe could not start for terminal %s:%s; "
@@ -2471,13 +2506,25 @@ class TerminalInstance:
                 # exit rather than appearing to be idle agents.
                 if self.keep_alive_after_exit:
                     with contextlib.suppress(Exception):
-                        await self._tmux_output("detach-client", "-s", self.tmux_target)
+                        await self._release_attached_clients()
                 self.running = False
                 if on_exit is not None:
                     await _fire(on_exit, "exit")
                 return
             if detector.tick(snapshot) and not await _fire(on_idle, "idle"):
                 return
+
+    async def _capture_pane_snapshot(self) -> str:
+        """The visible pane with its escapes, as the idle watcher compares it."""
+        return await self._tmux_output("capture-pane", "-t", self.tmux_target, "-p", "-e")
+
+    async def _release_attached_clients(self) -> None:
+        """Detach the clients still attached to a retained dead pane."""
+        await self._tmux_output("detach-client", "-s", self.tmux_target)
+
+    def _release_attached_clients_sync(self) -> None:
+        """Synchronous :meth:`_release_attached_clients` for the threaded watcher."""
+        self._tmux_output_sync("detach-client", "-s", self.tmux_target)
 
     def start_idle_watcher_thread(
         self,
@@ -2713,7 +2760,7 @@ class TerminalInstance:
                 # exit rather than appearing to be idle agents.
                 if self.keep_alive_after_exit:
                     with contextlib.suppress(Exception):
-                        self._tmux_output_sync("detach-client", "-s", self.tmux_target)
+                        self._release_attached_clients_sync()
                 self.running = False
                 if on_exit is not None:
                     self._fire_watch_callback(on_exit, "exit")
@@ -3275,7 +3322,7 @@ def create_terminal_instance(
             f"Run an SDK-based harness via `{cli_invocation()} run <agent.yaml>` (e.g. the "
             "claude-sdk, cursor, copilot, or codex harness) or use the web UI."
         )
-    _require_supported_tmux()
+    rex = _require_terminal_backend() == "rex"
 
     # Resolve os_env spec.  If none specified, inherit from parent.
     effective_os_env_spec = build_terminal_os_env_spec(
@@ -3300,7 +3347,7 @@ def create_terminal_instance(
 
     # Validate the fork source before allocating or populating its private tree.
     private_dir = Path(tempfile.mkdtemp(prefix=_TERMINAL_DIR_PREFIX))
-    socket_path = private_dir / "tmux.sock"
+    socket_path = rex_address_file(private_dir) if rex else private_dir / "tmux.sock"
 
     os_env: OSEnvironment | None = None
     cwd: Path
@@ -3308,6 +3355,8 @@ def create_terminal_instance(
     try:
         # The owner claim lets startup reap a tmux server after an abrupt parent exit.
         owner_claim.write_owner_claim(private_dir)
+        if rex:
+            socket_path.parent.mkdir(mode=0o700)
         if effective_os_env_spec.fork:
             # Copy the directory tree for fork isolation.
             fork_root = private_dir / "root"
@@ -3364,8 +3413,14 @@ def create_terminal_instance(
                     # against the unsandboxed server. bwrap overlays /dev/null
                     # onto the socket path; seatbelt emits a network-outbound
                     # unix-socket deny (its default allow_network=true would
-                    # otherwise permit the connect).
-                    sandbox = with_denied_unix_sockets(sandbox, [socket_path])
+                    # otherwise permit the connect). A Rex pane is denied the
+                    # Rex server socket and its masked address directory instead.
+                    if rex:
+                        from omnigent.terminals.rex.instance import rex_pane_sandbox
+
+                        sandbox = rex_pane_sandbox(sandbox, socket_path)
+                    else:
+                        sandbox = with_denied_unix_sockets(sandbox, [socket_path])
             # Plumb the egress allow-list from the OSEnvSandboxSpec
             # onto the instance so :meth:`launch` can start a
             # parent-side MITM proxy. SandboxPolicy itself only carries
@@ -3376,7 +3431,12 @@ def create_terminal_instance(
                 egress_rules = list(sandbox_spec.egress_rules)
             egress_allow_private = bool(sandbox_spec.egress_allow_private_destinations)
 
-        instance = TerminalInstance(
+        instance_class = TerminalInstance
+        if rex:
+            from omnigent.terminals.rex.instance import RexTerminalInstance
+
+            instance_class = RexTerminalInstance
+        instance = instance_class(
             name=name,
             session_key=session_key,
             socket_path=socket_path,
@@ -3396,7 +3456,8 @@ def create_terminal_instance(
             tmux_start_on_attach=spec.tmux_start_on_attach,
             keep_alive_after_exit=spec.keep_alive_after_exit,
         )
-        instance._clipboard_bridge = TerminalClipboardBridge(private_dir, socket_path)
+        if not rex:
+            instance._clipboard_bridge = TerminalClipboardBridge(private_dir, socket_path)
 
         return TerminalCreateResult(instance=instance, cwd=cwd)
     except BaseException:

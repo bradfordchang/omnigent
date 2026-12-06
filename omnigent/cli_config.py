@@ -37,6 +37,7 @@ from omnigent.onboarding.ucode_setup import (
     find_ucode_command,
     model_gateway_workspace_urls,
 )
+from omnigent.util.multiplexer import configured_backend_unavailable_reason
 from omnigent.util.tmux_compat import MIN_TMUX_VERSION, MIN_TMUX_VERSION_HINT, tmux_version
 
 if TYPE_CHECKING:
@@ -346,7 +347,8 @@ def _warn_missing_harness_dependencies() -> None:
     node_problem = _node_dependency_problem()
     if node_problem is not None:
         problems.append(node_problem)
-    tmux_problem = _tmux_dependency_problem()
+    # With the Rex backend this reports on the Rex server, and tmux is not required.
+    tmux_problem = configured_backend_unavailable_reason(_tmux_dependency_problem)
     if tmux_problem is not None:
         problems.append(tmux_problem)
     if not problems:

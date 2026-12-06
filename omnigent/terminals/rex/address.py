@@ -17,6 +17,10 @@ class RexTerminalGone(RexError):
     """The terminal's block or session is gone, or its Rex server stopped or restarted."""
 
 
+class RexServerUnreachable(RexTerminalGone):
+    """No Rex server listens at the terminal's endpoint."""
+
+
 @dataclass(frozen=True)
 class RexAddress:
     """One terminal: the single block of a session on one run of a Rex server."""

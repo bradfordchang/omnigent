@@ -78,6 +78,7 @@ from omnigent.onboarding.provider_config import (
     default_provider_for_harness,
     load_config,
 )
+from omnigent.util.multiplexer import configured_backend_unavailable_reason
 from omnigent.util.tmux_compat import tmux_unavailable_reason
 
 # In-process SDK harnesses: no CLI binary to gate on. The launch gate never
@@ -1127,8 +1128,13 @@ def configured_harness_map() -> dict[str, HarnessAvailability]:
         max_workers=min(_READINESS_PROBE_MAX_WORKERS, len(canonical_by_cache_key)),
         thread_name_prefix="harness-readiness",
     ) as executor:
-        # Windows natives already report False, so there is no tmux to probe.
-        tmux_future = None if IS_WINDOWS else executor.submit(tmux_unavailable_reason)
+        # Windows natives already report False, so there is no tmux to probe. With the
+        # Rex backend this probes the Rex server and tmux is not required.
+        tmux_future = (
+            None
+            if IS_WINDOWS
+            else executor.submit(configured_backend_unavailable_reason, tmux_unavailable_reason)
+        )
         futures = {
             cache_key: executor.submit(_harness_availability, canonical)
             for cache_key, canonical in canonical_by_cache_key.items()

@@ -25,7 +25,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from omnigent.terminals.rex.address import RexAddress, RexTerminalGone, write_rex_address
+from omnigent.terminals.rex.address import (
+    RexAddress,
+    RexServerUnreachable,
+    RexTerminalGone,
+    write_rex_address,
+)
 from omnigent.terminals.rex.control import RexControlConnection, run_sync
 from omnigent.terminals.rex.keys import parse_tmux_key
 from omnigent.terminals.rex.protocol import JsonObject, RexApiError
@@ -79,6 +84,8 @@ class PaneProcess:
     exit_signal: str | None
     cwd: str | None
     foreground_name: str | None
+    # The Rex server's own pid, the parent of a running program.
+    server_pid: int
 
 
 @dataclass(frozen=True)
@@ -95,6 +102,7 @@ class _Attached:
     control: RexControlConnection
     address: RexAddress
     view: JsonObject
+    server: JsonObject
 
     async def call_block(self, method: str, args: Mapping[str, Any] | None = None) -> JsonObject:
         address = self.address
@@ -126,24 +134,23 @@ async def _connect(endpoint: str) -> RexControlConnection:
     except TimeoutError:
         raise
     except OSError as error:
-        raise RexTerminalGone(f"no Rex server is listening at {endpoint}") from error
+        raise RexServerUnreachable(f"no Rex server is listening at {endpoint}") from error
 
 
 async def _attach(
     control: RexControlConnection, address: RexAddress, *, same_server_run: bool = True
 ) -> _Attached:
-    if same_server_run:
-        status = await control.call("server.status")
-        if status["instance_id"] != address.server_instance_id:
-            raise RexTerminalGone(
-                f"the Rex server at {address.endpoint} restarted after "
-                f"terminal {address.block_id} launched"
-            )
+    status = await control.call("server.status")
+    if same_server_run and status["instance_id"] != address.server_instance_id:
+        raise RexTerminalGone(
+            f"the Rex server at {address.endpoint} restarted after "
+            f"terminal {address.block_id} launched"
+        )
     try:
         attached = await control.attach(address.session_id)
     except RexApiError as error:
         raise _gone_or(error, address) from error
-    return _Attached(control, address, attached["view"])
+    return _Attached(control, address, attached["view"], status)
 
 
 def _on_terminal[T](
@@ -395,6 +402,7 @@ def pane_process(address: RexAddress) -> PaneProcess:
             exit_signal=_signal_name(error) if code == -1 else None,
             cwd=foreground.get("cwd") or child.get("cwd"),
             foreground_name=foreground.get("name"),
+            server_pid=terminal.server["pid"],
         )
 
     return _on_terminal(address, inspect)
@@ -481,23 +489,32 @@ def release_start_gate(address: RexAddress) -> None:
     gate.unlink(missing_ok=True)
 
 
-def close(address: RexAddress) -> None:
+def close(address: RexAddress) -> bool:
     """Destroy the terminal's session; idempotent.
 
     Unlike the other operations this acts after a server restart too, so a
     restored session's login shell does not outlive the terminal.
+
+    :returns: False when no server listened, so a server that restores its
+        sessions may later bring this one back.
     """
 
     async def destroy(terminal: _Attached) -> None:
         await terminal.call("session.destroy", {})
 
-    with contextlib.suppress(RexTerminalGone):
+    answered = True
+    try:
         _on_terminal(address, destroy, same_server_run=False)
+    except RexServerUnreachable:
+        answered = False
+    except RexTerminalGone:
+        pass
     # A program closed before it started never ran the trampoline that deletes these.
     (address.launch_dir / _SPEC_FILE).unlink(missing_ok=True)
     (address.launch_dir / _START_GATE).unlink(missing_ok=True)
     with contextlib.suppress(OSError):
         address.launch_dir.rmdir()
+    return answered
 
 
 def server_build(endpoint: str) -> str:
@@ -544,7 +561,7 @@ class LiveTerminal:
     address: RexAddress
 
     def _attached(self) -> _Attached:
-        return _Attached(self.control, self.address, {})
+        return _Attached(self.control, self.address, {}, {})
 
     async def redraw(self) -> str:
         """Escape sequences that paint the screen and scrollback on a blank terminal.

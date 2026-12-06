@@ -10,7 +10,7 @@ from websockets.asyncio.client import ClientConnection, unix_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake
 from websockets.typing import Subprotocol
 
-from omnigent.terminals.rex.control import RexConnectionClosed, RexControlConnection
+from omnigent.terminals.rex.control import WIRE_LOGGER, RexConnectionClosed, RexControlConnection
 from omnigent.terminals.rex.protocol import (
     TERMINAL_SUBPROTOCOL,
     Reject,
@@ -118,6 +118,7 @@ async def _open_data_connection(
                 uri="ws://localhost/api/data",
                 subprotocols=[Subprotocol(TERMINAL_SUBPROTOCOL)],
                 compression=None,
+                logger=WIRE_LOGGER,
             )
     except (OSError, InvalidHandshake) as error:
         raise RexConnectionClosed(None, f"could not open a data connection: {error}") from error
