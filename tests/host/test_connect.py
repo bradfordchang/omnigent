@@ -5792,6 +5792,8 @@ def test_host_settings_survive_daemon_and_runner_hops(
 
     selectors = {
         "OMNIGENT_HOST_SANDBOX_BACKEND": "phoenix-kubernetes",
+        "OMNIGENT_TERMINAL_BACKEND": "rex",
+        "OMNIGENT_REX_SERVER": f"unix://{tmp_path / 'rex.sock'}",
         "GLAB_CONFIG_DIR": str(tmp_path / "glab"),
         "GITLAB_HOST": "git.example.test:8443",
         "GLAB_HOST": "git.example.test:8443",

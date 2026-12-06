@@ -874,6 +874,10 @@ _RUNNER_ENV_ALLOWLIST: frozenset[str] = frozenset(
         # Keep the native-terminal idle-poll backoff kill switch (a non-secret
         # boolean) readable by spawned runners, where the watcher reads it.
         "OMNIGENT_TERMINAL_IDLE_POLL_BACKOFF",
+        # The runner creates native terminals, so it must see the host's
+        # backend choice and Rex server; neither holds a secret.
+        "OMNIGENT_TERMINAL_BACKEND",
+        "OMNIGENT_REX_SERVER",
     }
     # Windows system / profile constants (SYSTEMROOT is mandatory for Winsock,
     # USERPROFILE for Path.home(), etc.); a no-op on POSIX. See _platform.
