@@ -2,19 +2,24 @@
 
 Both backends run the same scripted program through ``create_terminal_instance``
 with the registry's opt-in, and the test reads ``instance.program_status`` as the
-status poller does.
+status poller does. The Rex reader's own tests reach the server through a
+test-owned socket, so they can cut its connection while the program runs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
 import os
 import shutil
 import sys
 import textwrap
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import psutil
@@ -24,11 +29,15 @@ from omnigent.inner.datamodel import OSEnvSandboxSpec, OSEnvSpec, TerminalEnvSpe
 from omnigent.inner.terminal import TerminalInstance, create_terminal_instance
 from omnigent.terminals import program_status
 from omnigent.terminals.program_status import _REPLY, ProgramStatus
-from omnigent.terminals.rex.address import read_rex_address
+from omnigent.terminals.rex import program_status as rex_program_status
+from omnigent.terminals.rex.address import RexAddress, read_rex_address
+from omnigent.terminals.rex.program_status import RexProgramStatus
+from omnigent.terminals.rex.protocol import parse_unix_endpoint
 from omnigent.terminals.rex.server import REX_SERVER_ENV
-from omnigent.terminals.rex.terminal import pane_process, read_screen
+from omnigent.terminals.rex.terminal import close, pane_process, read_screen, send_text
 from omnigent.util.multiplexer import TERMINAL_BACKEND_ENV
-from tests._helpers.polling import poll_until_async, wait_for_terminal_screen
+from tests._helpers.polling import poll_until, poll_until_async, wait_for_terminal_screen
+from tests.terminals.rex.test_rex_server import socket_proxy
 
 APP = "claude-code"
 WORKING = ProgramStatus("working", app=APP)
@@ -227,3 +236,163 @@ async def test_rex_runs_the_program_as_the_blocks_own_process_with_no_relay(
     await poll_until_async(
         lambda: "written-to-the-program-terminal" in read_screen(address), timeout_s=10
     )
+
+
+@dataclass
+class FollowedPeer:
+    """The scripted program in a Rex terminal, and a status reader reaching it via ``proxy``."""
+
+    address: RexAddress
+    pid: int
+    proxy: Path
+    reader: RexProgramStatus
+
+    @property
+    def target(self) -> str:
+        return parse_unix_endpoint(self.address.endpoint)
+
+    def reads(self) -> tuple[ProgramStatus | None, int | None]:
+        return self.reader.status, self.reader.child_pid
+
+    async def press(self, key: str) -> None:
+        await asyncio.to_thread(send_text, self.address, key)
+
+    async def start_working(self) -> None:
+        """Start following and wait for a first report, once the proxy listens."""
+        self.reader.start()
+        await poll_until_async(lambda: self.reader.child_pid == self.pid, timeout_s=10)
+        await self.press("w")
+        await poll_until_async(lambda: self.reader.status == WORKING, timeout_s=10)
+
+
+@pytest.fixture
+async def followed_peer(
+    launch_rex_terminal: Callable[..., RexAddress], short_socket_dir: Path, tmp_path: Path
+) -> FollowedPeer:
+    peer = tmp_path / "peer.py"
+    peer.write_text(PEER)
+    argv = [sys.executable, str(peer), str(tmp_path / "identity.json")]
+    # Kept after exit, as native harness terminals are.
+    address = await asyncio.to_thread(launch_rex_terminal, argv, keep_after_exit=True)
+    pid = int(str((await identity(tmp_path))["pid"]))
+    proxy = short_socket_dir / "p.sock"
+    reader = RexProgramStatus(replace(address, endpoint=f"unix://{proxy}"), APP)
+    return FollowedPeer(address, pid, proxy, reader)
+
+
+def cut(link: list[asyncio.StreamWriter]) -> None:
+    """Drop one proxied connection without a close frame, as a sleeping laptop does."""
+    for writer in link:
+        writer.transport.abort()
+
+
+@contextlib.asynccontextmanager
+async def refusing_socket(path: Path) -> AsyncIterator[list[float]]:
+    """A socket that closes every connection at once; yields when each one arrived."""
+    arrivals: list[float] = []
+
+    def refuse(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        arrivals.append(time.monotonic())
+        writer.close()
+
+    server = await asyncio.start_unix_server(refuse, path=str(path))
+    try:
+        yield arrivals
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def end_terminal(peer: FollowedPeer, ending: str) -> None:
+    if ending == "exit":
+        await peer.press("q")
+        await asyncio.to_thread(
+            poll_until, lambda: not pane_process(peer.address).alive, timeout_s=10, interval_s=0.05
+        )
+    else:
+        await asyncio.to_thread(close, peer.address)
+
+
+async def test_rex_status_follows_the_program_across_a_lost_connection(
+    followed_peer: FollowedPeer,
+) -> None:
+    peer = followed_peer
+    async with socket_proxy(peer.target, peer.proxy) as links:
+        await peer.start_working()
+
+        cut(links[0])
+        await peer.press("b")
+
+        await poll_until_async(lambda: peer.reader.status == BLOCKED, timeout_s=10)
+        assert peer.reader.child_pid == peer.pid
+        # The report came over a second connection.
+        assert len(links) == 2
+        await peer.press("q")
+        await poll_until_async(lambda: peer.reads() == (None, None), timeout_s=10)
+
+
+@pytest.mark.parametrize("ending", ["exit", "close"])
+async def test_rex_status_ends_with_the_terminal_after_a_reconnect(
+    followed_peer: FollowedPeer, ending: str
+) -> None:
+    peer = followed_peer
+    async with socket_proxy(peer.target, peer.proxy) as links:
+        await peer.start_working()
+        cut(links[0])
+        await peer.press("i")
+        await poll_until_async(lambda: peer.reader.status == IDLE, timeout_s=10)
+
+        await end_terminal(peer, ending)
+
+        await poll_until_async(lambda: peer.reads() == (None, None), timeout_s=10)
+
+
+@pytest.mark.parametrize("ending", ["exit", "close"])
+async def test_rex_status_ends_when_the_terminal_ended_while_it_was_away(
+    followed_peer: FollowedPeer, ending: str
+) -> None:
+    peer = followed_peer
+    async with socket_proxy(peer.target, peer.proxy):
+        await peer.start_working()
+    # Leaving the proxy cut the connection, and nothing listens until it is back.
+
+    await end_terminal(peer, ending)
+    # Unseen, the end changes nothing: the last report and pid stand.
+    assert peer.reads() == (WORKING, peer.pid)
+
+    async with socket_proxy(peer.target, peer.proxy) as links:
+        await poll_until_async(lambda: peer.reads() == (None, None), timeout_s=15)
+        assert links
+
+
+@pytest.mark.parametrize(
+    ("key", "expected"), [("b", BLOCKED), ("c", None)], ids=["report", "clear"]
+)
+async def test_rex_status_backs_off_while_no_server_answers_then_reads_the_status_again(
+    followed_peer: FollowedPeer,
+    caplog: pytest.LogCaptureFixture,
+    key: str,
+    expected: ProgramStatus | None,
+) -> None:
+    peer = followed_peer
+    async with socket_proxy(peer.target, peer.proxy):
+        await peer.start_working()
+
+    async with refusing_socket(peer.proxy) as attempts:
+        await poll_until_async(lambda: len(attempts) >= 3, timeout_s=10)
+        await peer.press(key)
+        # A busy loop would make three attempts in a few milliseconds.
+        assert attempts[2] - attempts[0] >= 0.5
+        assert peer.reads() == (WORKING, peer.pid)
+        warnings = [
+            record
+            for record in caplog.records
+            if record.name == rex_program_status.__name__ and record.levelno >= logging.WARNING
+        ]
+        assert len(warnings) == 1
+
+    async with socket_proxy(peer.target, peer.proxy):
+        # What the program reported while no server answered is read on the new connection.
+        await poll_until_async(lambda: peer.reads() == (expected, peer.pid), timeout_s=15)
+        await peer.press("q")
+        await poll_until_async(lambda: peer.reads() == (None, None), timeout_s=10)

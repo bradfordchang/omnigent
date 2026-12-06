@@ -10,30 +10,43 @@ and a removal of the root record clears it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any, Final
 
 from websockets.exceptions import InvalidHandshake
 
 from omnigent.terminals.program_status import _KINDS, ProgramStatus
-from omnigent.terminals.rex.address import RexAddress
-from omnigent.terminals.rex.control import RexControlConnection
+from omnigent.terminals.rex.address import RexAddress, RexTerminalGone
+from omnigent.terminals.rex.control import EventSubscription, RexControlConnection
 from omnigent.terminals.rex.protocol import BlockEvent, Event, RexError, ServerEvent, SessionEvent
 from omnigent.terminals.rex.terminal import attach_live
 
 _logger = logging.getLogger(__name__)
 
 _OPEN_TIMEOUT_S: Final = 10.0
+# The wait before each new connection doubles from the first to the last, and starts
+# over once a connection has followed events for the last.
+_FIRST_RETRY_S: Final = 0.25
+_LAST_RETRY_S: Final = 10.0
+# After these the terminal may still run. RexTerminalGone is a RexError too, so the
+# follower catches it first.
+_CONNECTION_LOST: Final = (OSError, TimeoutError, InvalidHandshake, RexError)
 _REPORTED_STATES: Final = frozenset({"idle", "working", "done", "blocked", "error"})
 
 
 class RexProgramStatus:
     """One Rex terminal's program status, kept current from the block's events.
 
-    A daemon thread holds one control connection from :meth:`start` until the
-    program exits or the terminal is gone; both properties then read None.
+    A daemon thread follows the terminal from :meth:`start` until the program
+    exits, the terminal is gone or its server is another run; both properties
+    then read None. A lost connection is replaced, with backoff, for as long as
+    that takes, and the new one reads the status again. Meanwhile both
+    properties keep their last values: the program still runs as far as anyone
+    knows, and a None status would hand the session to the fallback source.
 
     :param address: The terminal.
     :param app: The app whose root reports count, e.g. ``"claude-code"``.
@@ -66,30 +79,69 @@ class RexProgramStatus:
         asyncio.run(self._follow())
 
     async def _follow(self) -> None:
+        delay = _FIRST_RETRY_S
         try:
-            async with asyncio.timeout(_OPEN_TIMEOUT_S):
-                control = await RexControlConnection.connect(self._address.endpoint)
-        except (OSError, TimeoutError, InvalidHandshake, RexError) as error:
-            _logger.warning("Rex terminal %s status unread: %r", self._address.block_id, error)
-            return
-        try:
-            async with control:
-                # Subscribe before attaching, so no report after the attach is missed.
-                with control.subscribe() as events:
-                    async with asyncio.timeout(_OPEN_TIMEOUT_S):
-                        terminal = await attach_live(control, self._address)
-                        self._pid = await terminal.program_pid()
-                        for record in await terminal.program_status_records():
-                            self._apply_record(record)
-                    async for event in events:
-                        if self._ends(event):
+            while True:
+                following_since: float | None = None
+                try:
+                    async with self._connected() as events:
+                        if events is None:
                             return
-                        self._apply(event)
-        except (RexError, TimeoutError) as error:
-            _logger.warning("Rex terminal %s status stopped: %r", self._address.block_id, error)
+                        following_since = time.monotonic()
+                        async for event in events:
+                            if self._ends(event):
+                                return
+                            self._apply(event)
+                except RexTerminalGone as error:
+                    _logger.info("Rex terminal %s status ended: %r", self._address.block_id, error)
+                    return
+                except _CONNECTION_LOST as error:
+                    stayed_open = (
+                        following_since is not None
+                        and time.monotonic() - following_since >= _LAST_RETRY_S
+                    )
+                    if stayed_open:
+                        delay = _FIRST_RETRY_S
+                    # Once per outage, not on every attempt.
+                    if delay == _FIRST_RETRY_S:
+                        _logger.warning(
+                            "Rex terminal %s status connection lost; reconnecting: %r",
+                            self._address.block_id,
+                            error,
+                        )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _LAST_RETRY_S)
         finally:
             self._status = None
             self._pid = None
+
+    @contextlib.asynccontextmanager
+    async def _connected(self) -> AsyncIterator[EventSubscription | None]:
+        """A new connection that has read the status: its events, or None once the program exited.
+
+        Raises RexTerminalGone when the terminal or its server run is gone, and
+        one of ``_CONNECTION_LOST`` when the connection fails or drops.
+        """
+        async with asyncio.timeout(_OPEN_TIMEOUT_S):
+            control = await RexControlConnection.connect(self._address.endpoint)
+        async with control:
+            # Subscribe before attaching, so no report after the attach is missed.
+            with control.subscribe() as events:
+                async with asyncio.timeout(_OPEN_TIMEOUT_S):
+                    terminal = await attach_live(control, self._address)
+                    pid = await terminal.program_pid()
+                    if pid is not None:
+                        self._pid = pid
+                        self._read_records(await terminal.program_status_records())
+                yield None if pid is None else events
+
+    def _read_records(self, records: Sequence[Mapping[str, Any]]) -> None:
+        root = next((record for record in records if not record.get("id")), None)
+        if root is None:
+            # Never reported, or cleared while the follower was away.
+            self._status = None
+        else:
+            self._apply_record(root)
 
     def _apply_record(self, record: Mapping[str, Any]) -> None:
         # As in the relay, child records and other apps' reports leave the status as it was.
