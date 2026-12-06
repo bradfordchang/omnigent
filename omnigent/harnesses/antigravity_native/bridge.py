@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, cast
 from omnigent.install_ledger import atomic_write_json
 from omnigent.native import native_bridge_common
 from omnigent.process_logging import DATA_DIR_ENV_VAR
+from omnigent.util.multiplexer import run_multiplexer
 
 if TYPE_CHECKING:
     from omnigent.inner.terminal import TerminalInstance
@@ -1473,7 +1474,8 @@ def _run_tmux(socket_path: str, *args: str) -> None:
     :raises RuntimeError: On a non-zero exit or a timeout.
     """
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, *args],
             check=False,
             capture_output=True,
@@ -1498,7 +1500,8 @@ def _capture_pane(socket_path: str, tmux_target: str) -> str:
     :returns: The pane text, or ``""`` when the capture fails.
     """
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, "capture-pane", "-p", "-t", tmux_target],
             check=False,
             capture_output=True,
@@ -1519,7 +1522,8 @@ def _session_alive(socket_path: str, tmux_target: str) -> bool:
     :returns: ``True`` when ``has-session`` reports the target exists.
     """
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, "has-session", "-t", tmux_target],
             check=False,
             capture_output=True,

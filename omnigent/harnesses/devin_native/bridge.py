@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING
 from omnigent._platform import stable_user_id
 from omnigent.inner.agent_env import forwarded_session_env_names
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import run_multiplexer
 
 if TYPE_CHECKING:
     from omnigent.inner.terminal import TerminalInstance
@@ -1013,7 +1014,8 @@ def _wait_for_forwarder_ready_if_required(
 def _run_tmux(socket_path: str, *args: str) -> None:
     """Run one tmux command against *socket_path*, raising on failure."""
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, *args],
             check=False,
             capture_output=True,
@@ -1030,7 +1032,8 @@ def _run_tmux(socket_path: str, *args: str) -> None:
 def _session_alive(socket_path: str, tmux_target: str) -> bool:
     """Return whether the Devin tmux session still exists."""
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, "has-session", "-t", tmux_target],
             check=False,
             capture_output=True,
@@ -1045,7 +1048,8 @@ def _session_alive(socket_path: str, tmux_target: str) -> bool:
 def _capture_pane(socket_path: str, tmux_target: str) -> str:
     """Capture visible pane contents; return empty string on failure."""
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, "capture-pane", "-p", "-t", tmux_target],
             check=False,
             capture_output=True,

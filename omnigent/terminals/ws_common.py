@@ -9,6 +9,8 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Final
 
+from omnigent.util.multiplexer import spawn_multiplexer
+
 if TYPE_CHECKING:
     from fastapi import WebSocket
 
@@ -46,7 +48,8 @@ async def _tmux_session_alive(socket_path: str, tmux_target: str) -> bool:
     reinterpret a removed window/pane index as a surviving pane.
     """
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await spawn_multiplexer(
+            asyncio.create_subprocess_exec,
             "tmux",
             "-S",
             socket_path,
@@ -78,7 +81,8 @@ async def _tmux_session_alive(socket_path: str, tmux_target: str) -> bool:
 async def _check_pane_dead_definitive(socket_path: str, tmux_target: str) -> bool | None:
     """Return pane death, or ``None`` if inconclusive; targets follow `_tmux_session_alive`."""
     try:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await spawn_multiplexer(
+            asyncio.create_subprocess_exec,
             "tmux",
             "-S",
             socket_path,

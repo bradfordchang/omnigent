@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args, overload
+
+if TYPE_CHECKING:
+    import subprocess
+
+    from omnigent.terminals.rex.tmux_adapter import RexTmuxProcess
 
 TerminalBackendKind = Literal["tmux", "rex"]
 
@@ -102,3 +107,54 @@ def attach_preflight_problem(tmux_missing: str, which: Callable[[str], str | Non
     return configured_backend_unavailable_reason(
         lambda: tmux_missing if which("tmux") is None else None
     )
+
+
+def _addresses_rex(argv: Sequence[str | os.PathLike[str]]) -> bool:
+    return len(argv) > 2 and argv[1] == "-S" and is_rex_address(argv[2])
+
+
+@overload
+def run_multiplexer(
+    run: Callable[..., object],
+    argv: Sequence[str | os.PathLike[str]],
+    *,
+    text: Literal[True],
+    **kwargs: Any,
+) -> subprocess.CompletedProcess[str]: ...
+
+
+@overload
+def run_multiplexer[R](
+    run: Callable[..., R], argv: Sequence[str | os.PathLike[str]], **kwargs: Any
+) -> R | subprocess.CompletedProcess[Any]: ...
+
+
+def run_multiplexer(
+    run: Callable[..., object], argv: Sequence[str | os.PathLike[str]], **kwargs: Any
+) -> object:
+    """Run a ``tmux -S <socket> ...`` argv, or answer it from Rex for a Rex address.
+
+    :param run: The caller's own ``subprocess.run`` or ``subprocess.Popen``, looked up
+        at the call site, so a test that patches it still intercepts tmux mode. It
+        gets ``argv`` and ``kwargs`` unchanged in tmux mode.
+    """
+    if not _addresses_rex(argv):
+        return run(argv, **kwargs)
+    from omnigent.terminals.rex.tmux_adapter import run_tmux
+
+    return run_tmux(argv, **kwargs)
+
+
+def spawn_multiplexer[T](
+    spawn: Callable[..., Awaitable[T]], *argv: str, **kwargs: Any
+) -> Awaitable[T | RexTmuxProcess]:
+    """Start a tmux argv, or answer it from Rex for a Rex address.
+
+    :param spawn: The caller's own ``asyncio.create_subprocess_exec``, looked up at
+        the call site, called with ``argv`` and ``kwargs`` unchanged in tmux mode.
+    """
+    if not _addresses_rex(argv):
+        return spawn(*argv, **kwargs)
+    from omnigent.terminals.rex.tmux_adapter import spawn_tmux
+
+    return spawn_tmux(argv, **kwargs)

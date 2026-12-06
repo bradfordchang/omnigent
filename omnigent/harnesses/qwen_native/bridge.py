@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING
 
 from omnigent._platform import stable_user_id
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import run_multiplexer
 
 if TYPE_CHECKING:
     from omnigent.inner.terminal import TerminalInstance
@@ -750,7 +751,8 @@ def _wait_for_tmux_info(bridge_dir: Path, *, timeout_s: float) -> dict[str, str]
 def _run_tmux(socket_path: str, *args: str) -> None:
     """Invoke ``tmux -S <socket> <args...>`` and raise on failure."""
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, *args],
             check=False,
             capture_output=True,

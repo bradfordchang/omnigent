@@ -42,6 +42,8 @@ import time
 from pathlib import Path
 from urllib import error, request
 
+from omnigent.util.multiplexer import run_multiplexer
+
 # Timeout for the (fast, local) ``tmux list-clients`` lookup the launcher
 # runs before popping a modal.
 _TMUX_LIST_TIMEOUT_S = 5.0
@@ -98,7 +100,8 @@ def _list_tmux_clients(socket_path: str, tmux_target: str) -> list[str]:
     import subprocess
 
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
@@ -138,7 +141,8 @@ def _tmux_window_activity_at(socket_path: str, tmux_target: str) -> float | None
     import subprocess
 
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
@@ -186,7 +190,8 @@ def _tmux_last_client_input_at(socket_path: str, tmux_target: str) -> float | No
     import subprocess
 
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
@@ -309,7 +314,8 @@ def launch_cost_popup(
             inner_cmd,
         ]
         # Detached: do NOT wait (display-popup blocks until answered).
-        subprocess.Popen(
+        run_multiplexer(
+            subprocess.Popen,
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -378,7 +384,8 @@ def launch_blocked_notice(
             "50%",
             inner_cmd,
         ]
-        subprocess.Popen(
+        run_multiplexer(
+            subprocess.Popen,
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

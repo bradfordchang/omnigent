@@ -120,6 +120,7 @@ from omnigent.inner.terminal_lifecycle import (
     TERMINAL_LAUNCH_SESSION_ID_ENV,
 )
 from omnigent.native import native_bridge_common, policy_allow_cache
+from omnigent.util.multiplexer import run_multiplexer
 from omnigent.util.reasoning_effort import CLAUDE_EFFORTS
 
 CLAUDE_FRAMEWORK_CONTEXT_FILE = "pending_framework_context.txt"
@@ -6647,7 +6648,8 @@ def _run_tmux(socket_path: str, *args: str, allow_missing_target: bool = False) 
         args = ("copy-mode", "-q", "-t", target, ";", *args)
     cmd = ["tmux", "-S", socket_path, *args]
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             cmd,
             check=False,
             capture_output=True,
@@ -6682,7 +6684,8 @@ def _usable_composer_height(socket_path: str, tmux_target: str) -> Iterator[bool
 
     _check_injection_cancelled()
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
@@ -6770,7 +6773,8 @@ def _capture_pane(socket_path: str, tmux_target: str, *, join_wrapped: bool = Fa
     if join_wrapped:
         args.append("-J")
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             args,
             check=False,
             capture_output=True,
@@ -6821,7 +6825,8 @@ def _claude_pane_state(socket_path: str, tmux_target: str) -> _ClaudePaneState:
 
     _check_injection_cancelled()
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
@@ -6900,7 +6905,8 @@ def _request_claude_repaint(
         return 0
     _check_injection_cancelled()
     try:
-        proc = subprocess.run(
+        proc = run_multiplexer(
+            subprocess.run,
             ["tmux", "-S", socket_path, "display-message", "-p", "-t", tmux_target, "#{pane_pid}"],
             check=False,
             capture_output=True,

@@ -76,6 +76,8 @@ from urllib.parse import urlparse
 import httpx
 import psutil
 
+from omnigent.util.multiplexer import run_multiplexer
+
 _logger = logging.getLogger(__name__)
 
 # connect-RPC service + methods on agy's TLS port.
@@ -1305,7 +1307,8 @@ def _pane_pid(socket_path: Path, tmux_target: str) -> int | None:
         gone (non-zero exit), or the output is not a single integer.
     """
     try:
-        completed = subprocess.run(
+        completed = run_multiplexer(
+            subprocess.run,
             [
                 "tmux",
                 "-S",
