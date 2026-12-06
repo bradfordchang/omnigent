@@ -69,6 +69,7 @@ from omnigent.terminals.ws_common import (
     _monotonic,
     _tmux_session_alive,
 )
+from omnigent.util.multiplexer import is_rex_address
 
 _logger = logging.getLogger(__name__)
 
@@ -657,6 +658,19 @@ async def bridge_tmux_control_to_websocket(
         returns (normal completion or cancellation), letting a test await the
         backlog fully flushing to the browser. Inert when ``None``.
     """
+    if is_rex_address(socket_path):
+        from omnigent.terminals.rex.web_bridge import bridge_rex_to_websocket
+
+        await bridge_rex_to_websocket(
+            websocket,
+            socket_path=socket_path,
+            tmux_target=tmux_target,
+            read_only=read_only,
+            on_client_interaction=on_client_interaction,
+            reader_done=reader_done,
+            forward_done=forward_done,
+        )
+        return
     # Attaching reflows the pane to this client's size — stamp it as a client
     # interaction so the idle watcher discounts the resulting repaint.
     if on_client_interaction is not None:

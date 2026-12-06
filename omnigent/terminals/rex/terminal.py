@@ -129,6 +129,23 @@ async def _connect(endpoint: str) -> RexControlConnection:
         raise RexTerminalGone(f"no Rex server is listening at {endpoint}") from error
 
 
+async def _attach(
+    control: RexControlConnection, address: RexAddress, *, same_server_run: bool = True
+) -> _Attached:
+    if same_server_run:
+        status = await control.call("server.status")
+        if status["instance_id"] != address.server_instance_id:
+            raise RexTerminalGone(
+                f"the Rex server at {address.endpoint} restarted after "
+                f"terminal {address.block_id} launched"
+            )
+    try:
+        attached = await control.attach(address.session_id)
+    except RexApiError as error:
+        raise _gone_or(error, address) from error
+    return _Attached(control, address, attached["view"])
+
+
 def _on_terminal[T](
     address: RexAddress,
     operation: Callable[[_Attached], Awaitable[T]],
@@ -138,18 +155,9 @@ def _on_terminal[T](
     async def run() -> T:
         async with asyncio.timeout(_TIMEOUT_S):
             async with await _connect(address.endpoint) as control:
-                if same_server_run:
-                    status = await control.call("server.status")
-                    if status["instance_id"] != address.server_instance_id:
-                        raise RexTerminalGone(
-                            f"the Rex server at {address.endpoint} restarted after "
-                            f"terminal {address.block_id} launched"
-                        )
-                try:
-                    attached = await control.attach(address.session_id)
-                except RexApiError as error:
-                    raise _gone_or(error, address) from error
-                return await operation(_Attached(control, address, attached["view"]))
+                return await operation(
+                    await _attach(control, address, same_server_run=same_server_run)
+                )
 
     return run_sync(run())
 
@@ -490,3 +498,113 @@ def close(address: RexAddress) -> None:
     (address.launch_dir / _START_GATE).unlink(missing_ok=True)
     with contextlib.suppress(OSError):
         address.launch_dir.rmdir()
+
+
+def server_build(endpoint: str) -> str:
+    """The Rex build a server runs, such as ``1.0.1 darwin_arm64 <commit> <time>``.
+
+    For results cached per build; raises RexTerminalGone when no server listens.
+    """
+
+    async def ask() -> JsonObject:
+        async with asyncio.timeout(_TIMEOUT_S):
+            async with await _connect(endpoint) as control:
+                return await control.call("server.version")
+
+    version = run_sync(ask())
+    fields = ("rex_version", "platform", "commit", "built_at")
+    return " ".join(str(version.get(name) or "") for name in fields)
+
+
+# What a redraw restores besides the cells. The palette and default colors stay
+# the viewer's own, as they do for a tmux attach.
+_REDRAW_EXTRAS = (
+    "charsets",
+    "cursor",
+    "hyperlink",
+    "keyboard",
+    "kitty_keyboard",
+    "modes",
+    "scrolling_region",
+    "style",
+    "tabstops",
+)
+
+
+@dataclass(frozen=True)
+class LiveTerminal:
+    """A terminal on a control connection that a live view holds open for its life.
+
+    The view owns ``control``: it subscribes to events before :func:`attach_live`
+    and closes the connection itself. Calls raise RexTerminalGone once the
+    terminal is gone.
+    """
+
+    control: RexControlConnection
+    address: RexAddress
+
+    def _attached(self) -> _Attached:
+        return _Attached(self.control, self.address, {})
+
+    async def redraw(self) -> str:
+        """Escape sequences that paint the screen and scrollback on a blank terminal.
+
+        Wrapped rows come joined, as ``capture-pane -J`` joins them. The modes
+        come first, so an alternate screen is entered before it is painted; the
+        cursor, style, charsets and keyboard state follow the cells.
+        """
+        terminal = self._attached()
+        args: dict[str, Any] = {f"extra_{name}": True for name in _REDRAW_EXTRAS}
+        args.update(format="vt", unwrap=True, max_bytes=_PAGE_BYTES)
+        first = await terminal.call_block("format", args)
+        if "id" not in first:
+            return first["content"]
+        offset = len(first["content"].encode())
+        return first["content"] + await _blob_text(terminal, first["id"], offset)
+
+    async def write(self, text: str) -> None:
+        """Type ``text`` as if the user typed it; never retried."""
+        await _write(self._attached(), text)
+
+    async def claim_size(self, columns: int, rows: int) -> None:
+        """Own the block, so its size follows this connection, and ask for a size."""
+        terminal = self._attached()
+        claim = {"block_ids": [self.address.block_id], "mode": "take"}
+        await terminal.call("session.own_block", claim)
+        await terminal.call_block("resize", {"columns": columns, "rows": rows})
+
+    async def release_size(self) -> None:
+        """Give up the claim; the block follows the next client in line, or none."""
+        await self._attached().call("session.disown_block", {"block_ids": [self.address.block_id]})
+
+    async def clipboard_text(self, copy_id: int, *, max_bytes: int) -> str | None:
+        """The text of a program's clipboard copy, or None past ``max_bytes`` or expired."""
+        parts: list[str] = []
+        offset = 0
+        while True:
+            try:
+                part = await self.control.call_block(
+                    self.address.session_id,
+                    self.address.block_id,
+                    f"{_TERMINAL}.clipboard_read",
+                    {"id": copy_id, "offset": offset, "max_bytes": _PAGE_BYTES},
+                )
+            except RexApiError as error:
+                if error.code == "not_found":
+                    return None
+                raise
+            if part["total"] > max_bytes:
+                return None
+            parts.append(part["data"])
+            offset += len(part["data"].encode())
+            if part["eof"]:
+                return "".join(parts)
+
+
+async def attach_live(control: RexControlConnection, address: RexAddress) -> LiveTerminal:
+    """Check ``control`` reaches the server run that launched the terminal, then attach.
+
+    :raises RexTerminalGone: The server restarted, or the session is gone.
+    """
+    await _attach(control, address)
+    return LiveTerminal(control, address)
