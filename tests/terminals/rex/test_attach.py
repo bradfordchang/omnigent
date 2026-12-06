@@ -139,6 +139,29 @@ def test_typed_input_reaches_the_program_and_its_echo_shows(
     shows_on_rex(address, "typed-here\ntyped-here")
 
 
+def test_keys_reach_the_program_while_the_users_terminal_reads_nothing(
+    launch_rex_terminal: Callable[..., RexAddress],
+) -> None:
+    # tmux attach keeps passing keys while a slow terminal leaves its output unread.
+    address = launch_rex_terminal(["/bin/sh", "-c", "seq 1 20000; exec cat"])
+    shows_on_rex(address, "20000")
+    argv = viewer(address)
+    environment = {
+        "PATH": os.environ["PATH"],
+        "HOME": os.environ["HOME"],
+        "TERM": "xterm-256color",
+    }
+    child = pexpect.spawn(argv[0], argv[1:], dimensions=(24, 80), env=environment)
+    try:
+        # The viewer prints only once its terminal is raw; nothing after this byte is read.
+        child.read_nonblocking(size=1, timeout=_TIMEOUT_S)
+        child.send("typed-unread")
+
+        shows_on_rex(address, "typed-unread")
+    finally:
+        child.close(force=True)
+
+
 def test_the_terminal_takes_the_size_of_the_users_window(
     launch_rex_terminal: Callable[..., RexAddress],
     user_terminals: Callable[..., UserTerminal],

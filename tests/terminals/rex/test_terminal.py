@@ -273,6 +273,27 @@ def test_a_visible_read_after_a_clear_shows_only_the_screen_as_tmux_does(
     assert screen == tmux_screen
 
 
+def test_cells_a_program_skips_with_cursor_moves_read_as_spaces_as_tmux_does(
+    launch_terminal: Launch, tmux_binary: str
+) -> None:
+    # Claude Code's renderer moves the cursor over blank cells instead of printing spaces.
+    script = (
+        "printf 'Claude\\033[1CCode\\033[3Cv2\\n\\033[4C? for shortcuts\\n"
+        "\\033[31mred\\033[2Cgap\\033[0m\\n'; exec sleep 600"
+    )
+    address = launch_terminal(["/bin/sh", "-c", script], columns=40, rows=6)
+
+    screen = wait_for_screen(address, "gap")
+    colored = read_screen(address, escapes=True)
+    with tmux_pane(tmux_binary, ["/bin/sh", "-c", script], columns=40, rows=6) as tmux:
+        poll_until(lambda: "gap" in _tmux_capture(tmux), timeout_s=10, interval_s=0.05)
+        tmux_screen = _tmux_capture(tmux)
+
+    assert screen.splitlines()[:3] == ["Claude Code   v2", "    ? for shortcuts", "red  gap"]
+    assert screen == tmux_screen
+    assert "red  gap" in re.sub(r"\x1b\[[0-9;]*m", "", colored)
+
+
 def test_reads_page_through_two_megabytes_of_scrollback(launch_terminal: Launch) -> None:
     line = "x" * 88
     script = (

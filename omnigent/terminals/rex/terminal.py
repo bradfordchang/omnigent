@@ -50,6 +50,8 @@ _GONE_CODES = frozenset({"not_found", "session_not_found"})
 _ESCAPE = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()*+][0-~]|[@-Z\\-_])"
 )
+# The vt format moves the cursor over blank cells; tmux reads them as spaces.
+_CURSOR_FORWARD = re.compile(r"\x1b\[(\d*)C")
 
 
 @dataclass(frozen=True)
@@ -319,7 +321,10 @@ def read_screen(
     async def read(terminal: _Attached) -> str:
         size = await terminal.call_block("size")
         wanted = None if history_rows is None else size["rows"] + history_rows
-        lines = await _formatted_lines(terminal, wanted, join_wrapped=join_wrapped)
+        lines = [
+            _CURSOR_FORWARD.sub(lambda move: " " * max(1, int(move[1] or 1)), line)
+            for line in await _formatted_lines(terminal, wanted, join_wrapped=join_wrapped)
+        ]
         if join_wrapped and wanted is not None:
             lines = _lines_covering(lines, wanted, size["columns"])
         elif wanted is not None:

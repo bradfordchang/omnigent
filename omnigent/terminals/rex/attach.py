@@ -26,6 +26,7 @@ import sys
 import termios
 import tty
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -115,6 +116,12 @@ class _Viewer:
         self._terminal_size: tuple[int, int] | None = None
         self._view: ScreenView | None = None
         self._resizes: set[asyncio.Task[None]] = set()
+        # One thread writes the user's terminal, in order, so a terminal slow to read
+        # holds up the program's output but not the keys the user types.
+        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rex-attach-output")
+
+    def _write(self, data: bytes) -> Future[None]:
+        return self._writer.submit(_write_all, self._stdout, data)
 
     async def run(self) -> Ended:
         loop = asyncio.get_running_loop()
@@ -124,7 +131,7 @@ class _Viewer:
         handled = self._handle_signals(loop, stopped)
         try:
             tty.setraw(self._stdin)
-            _write_all(self._stdout, _TITLE_PUSH)
+            self._write(_TITLE_PUSH)
             async with open_screen_view(self._address) as view:
                 self._view = view
                 ended = await self._show(view, stopped)
@@ -134,6 +141,7 @@ class _Viewer:
             return ended
         finally:
             restore()
+            self._writer.shutdown(wait=False)
             for signum in handled:
                 loop.remove_signal_handler(signum)
 
@@ -174,7 +182,7 @@ class _Viewer:
             match item:
                 case Seed(data=data) | LiveOutput(data=data):
                     seeded = seeded or isinstance(item, Seed)
-                    _write_all(self._stdout, self._output.feed(data))
+                    await asyncio.wrap_future(self._write(self._output.feed(data)))
                 case SizeChanged(columns=columns, rows=rows):
                     self._terminal_size = (columns, rows)
                 case ClipboardCopied():
@@ -203,7 +211,8 @@ class _Viewer:
 
     def _restore(self, modes: list[Any]) -> None:
         with contextlib.suppress(OSError):
-            _write_all(self._stdout, self._output.reset() + _TITLE_POP)
+            # After the program's output already queued, as the terminal must end on it.
+            self._write(self._output.reset() + _TITLE_POP).result()
         with contextlib.suppress(termios.error, OSError):
             termios.tcsetattr(self._stdin, termios.TCSANOW, modes)
 
