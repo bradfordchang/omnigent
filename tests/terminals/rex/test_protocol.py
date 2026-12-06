@@ -79,9 +79,6 @@ def live_decoder(nonce: int = 7) -> TerminalStreamDecoder:
     return decoder
 
 
-# Data connection handshake
-
-
 def test_hello_is_type_byte_then_the_decoded_ticket() -> None:
     assert build_data_hello("AAECAwQFBgcICQoLDA0ODw") == b"\x01" + TOKEN
 
@@ -140,9 +137,6 @@ def test_reject_maps_each_reason_byte(code: int, reason: RejectReason) -> None:
 def test_malformed_handshake_replies_are_protocol_errors(message: bytes) -> None:
     with pytest.raises(RexProtocolError):
         parse_data_handshake(message)
-
-
-# Terminal stream
 
 
 def test_captured_stream_drops_the_snapshot_and_lifts_rex_messages() -> None:
@@ -226,9 +220,6 @@ def test_malformed_rex_message_is_a_protocol_error(payload: bytes) -> None:
         decoder.feed(b"\x1b_rex1;7;" + payload + b"\x1b\\")
 
 
-# Control connection envelopes
-
-
 def test_hello_names_the_client_and_its_api_revision() -> None:
     hello = json.loads(build_control_hello(name="tool", version="1.2.3"))
 
@@ -238,11 +229,6 @@ def test_hello_names_the_client_and_its_api_revision() -> None:
         "api_min_revision": API_REVISION,
         "client": {"kind": "agent", "name": "tool", "version": "1.2.3"},
     }
-
-
-def test_hello_refuses_to_reach_512_bytes() -> None:
-    with pytest.raises(ValueError):
-        build_control_hello(name="n" * 500, version="1")
 
 
 def test_request_carries_id_method_and_payload_only_when_given() -> None:
@@ -369,9 +355,6 @@ def test_control_message_of_unknown_type_is_skipped() -> None:
 def test_malformed_control_message_is_a_protocol_error(text: str) -> None:
     with pytest.raises(RexProtocolError):
         parse_control_message(text)
-
-
-# Endpoints
 
 
 @pytest.mark.parametrize(

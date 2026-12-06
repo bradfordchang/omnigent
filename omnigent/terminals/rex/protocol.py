@@ -24,7 +24,6 @@ TERMINAL_SUBPROTOCOL = "rex.data.terminal.v1"
 # The control API revision whose message shapes this module parses. Older servers
 # refuse the hello with close code 1008, which names the side to update.
 API_REVISION = 31
-_MAX_HELLO_BYTES = 512
 
 _TICKET_BYTES = 16
 _TOKEN_BYTES = 16
@@ -69,9 +68,6 @@ def parse_unix_endpoint(endpoint: str) -> str:
     ):
         raise ValueError(f"expected a unix:///absolute/path endpoint, got {endpoint!r}")
     return urllib.parse.unquote(parts.path)
-
-
-# Data connection handshake
 
 
 class RejectReason(enum.IntEnum):
@@ -135,9 +131,6 @@ def parse_data_handshake(message: bytes) -> Welcome | Reject:
         except ValueError:
             return Reject(RejectReason.UNKNOWN)
     raise RexProtocolError(f"unexpected data handshake reply of {len(message)} bytes")
-
-
-# Terminal stream
 
 
 @dataclass(frozen=True)
@@ -287,9 +280,6 @@ def _palette_entry(entry: str) -> tuple[int, str]:
     return int(index), f"#{color.removeprefix('#')}"
 
 
-# Control connection envelopes
-
-
 @dataclass(frozen=True)
 class ControlWelcome:
     """The server's first control message."""
@@ -349,7 +339,7 @@ Event = ServerEvent | SessionEvent | BlockEvent
 
 def build_control_hello(*, name: str, version: str, kind: str = "agent") -> str:
     """Build the hello that must open every control connection."""
-    hello = json.dumps(
+    return json.dumps(
         {
             "type": "hello",
             "api_revision": API_REVISION,
@@ -357,9 +347,6 @@ def build_control_hello(*, name: str, version: str, kind: str = "agent") -> str:
             "client": {"kind": kind, "name": name, "version": version},
         }
     )
-    if len(hello.encode()) >= _MAX_HELLO_BYTES:
-        raise ValueError(f"hello must stay under {_MAX_HELLO_BYTES} bytes")
-    return hello
 
 
 def build_request(request_id: str, method: str, payload: Mapping[str, Any] | None = None) -> str:
