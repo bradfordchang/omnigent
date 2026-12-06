@@ -62,6 +62,11 @@ from omnigent.native.native_terminal import (
 )
 from omnigent.native.native_terminal import url_component
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _DEFAULT_HERMES_COMMAND = "hermes"
 _HERMES_PATH_ENV = "OMNIGENT_HERMES_PATH"
@@ -556,14 +561,7 @@ async def _attach_direct_tmux(socket_path: Path, tmux_target: str) -> None:
     env = os.environ.copy()
     env.pop("TMUX", None)
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=env,
     )
     await process.wait()
@@ -577,7 +575,7 @@ def _direct_tmux_unavailable_reason(prepared: PreparedHermesTerminal) -> str | N
         return "the terminal resource did not include a tmux target."
     if not prepared.tmux_socket.exists():
         return f"tmux socket {prepared.tmux_socket} is not reachable from this CLI process."
-    if shutil.which("tmux") is None:
+    if attach_client_missing(prepared.tmux_socket, shutil.which):
         return "tmux is not available on PATH."
     return None
 
@@ -623,11 +621,13 @@ def _update_startup_progress(
 
 def _preflight_local_tools() -> None:
     """Verify local executables required by the native Hermes wrapper."""
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Hermes wrapper "
-            "attaches to the runner-owned Hermes tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Hermes wrapper "
+        "attaches to the runner-owned Hermes tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
 
 
 def hermes_terminal_resource_id() -> str:

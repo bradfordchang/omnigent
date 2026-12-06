@@ -47,6 +47,11 @@ from omnigent.native.native_terminal import (
 )
 from omnigent.native.native_terminal import url_component
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -667,14 +672,7 @@ async def _attach_direct_tmux(socket_path: Path, tmux_target: str) -> None:
     env = dict(os.environ)
     env.pop("TMUX", None)
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=env,
     )
     await process.wait()
@@ -688,7 +686,7 @@ def _direct_tmux_unavailable_reason(prepared: PreparedPiTerminal) -> str | None:
         return "the terminal resource did not include a tmux target."
     if not prepared.tmux_socket.exists():
         return f"tmux socket {prepared.tmux_socket} is not reachable from this CLI process."
-    if shutil.which("tmux") is None:
+    if attach_client_missing(prepared.tmux_socket, shutil.which):
         return "tmux is not available on PATH."
     return None
 
@@ -746,11 +744,13 @@ def _update_startup_progress(
 
 def _preflight_local_tools() -> None:
     """Verify local executables required by the native Pi wrapper."""
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Pi wrapper "
-            "attaches to the runner-owned Pi tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Pi wrapper "
+        "attaches to the runner-owned Pi tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
 
 
 def pi_terminal_resource_id() -> str:

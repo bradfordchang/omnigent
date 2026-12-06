@@ -62,3 +62,43 @@ def configured_backend_unavailable_reason(
     from omnigent.terminals.rex.server import rex_unavailable_reason
 
     return rex_unavailable_reason()
+
+
+def attach_command(socket_path: str | os.PathLike[str], target: str) -> list[str]:
+    """The argv that shows a terminal in the user's own terminal, as a native CLI runs it.
+
+    tmux: ``tmux -S <socket> -f /dev/null attach -t <target>``. Rex: the viewer in
+    :mod:`omnigent.terminals.rex.attach` on this Python, isolated from the
+    caller's working directory; the address file names the block, so ``target``
+    is unused.
+    """
+    if is_rex_address(socket_path):
+        import sys
+
+        viewer = "omnigent.terminals.rex.attach"
+        return [sys.executable, "-I", "-m", viewer, os.fspath(socket_path)]
+    return ["tmux", "-S", str(socket_path), "-f", os.devnull, "attach", "-t", target]
+
+
+def attach_client_missing(
+    socket_path: str | os.PathLike[str] | None, which: Callable[[str], str | None]
+) -> bool:
+    """Whether this machine lacks the program :func:`attach_command` runs.
+
+    :param which: The caller's own ``shutil.which``, to look up tmux. The Rex
+        viewer runs on this Python, so it is never missing.
+    """
+    return not is_rex_address(socket_path) and which("tmux") is None
+
+
+def attach_preflight_problem(tmux_missing: str, which: Callable[[str], str | None]) -> str | None:
+    """Why a native CLI here can't attach to new terminals of the configured backend.
+
+    :param tmux_missing: The caller's message for tmux missing from PATH.
+    :param which: The caller's own ``shutil.which``, to look up tmux.
+    :returns: ``None``, ``tmux_missing`` in tmux mode, or in Rex mode, where tmux
+        is not needed, the remedy for an unreachable Rex server.
+    """
+    return configured_backend_unavailable_reason(
+        lambda: tmux_missing if which("tmux") is None else None
+    )

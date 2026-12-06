@@ -175,6 +175,11 @@ from omnigent.terminals.ws_common import (
     WS_CLOSE_TERMINAL_DETACHED,
     WS_CLOSE_TERMINAL_NOT_FOUND,
 )
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -4487,7 +4492,7 @@ def _can_attach_direct_tmux(prepared: PreparedClaudeTerminal) -> bool:
         prepared.tmux_socket is not None
         and prepared.tmux_target is not None
         and prepared.tmux_socket.exists()
-        and shutil.which("tmux") is not None
+        and not attach_client_missing(prepared.tmux_socket, shutil.which)
     )
 
 
@@ -4525,14 +4530,7 @@ async def _attach_direct_tmux(
     env.pop("TMUX", None)
     startup_profiler.mark("starting tmux attach subprocess", detail=f"target={tmux_target}")
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=env,
     )
     watcher: asyncio.Task[None] | None = None
@@ -7354,11 +7352,13 @@ def _preflight_local_tools(command: str) -> None:
         validate_claude_hook_interpreter_compatibility(resolved_command)
     except ClaudeNativeHookInterpreterMismatchError as exc:
         raise click.ClickException(str(exc)) from exc
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Claude wrapper "
-            "launches Claude through the local runner's tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Claude wrapper "
+        "launches Claude through the local runner's tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
 
 
 async def _create_claude_session(

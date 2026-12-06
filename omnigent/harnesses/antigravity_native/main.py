@@ -153,6 +153,11 @@ from omnigent.native.native_terminal import (
     terminal_attach_url as _attach_url,
 )
 from omnigent.spec.tar_utils import ExtractionError
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -1450,7 +1455,7 @@ def _can_attach_direct_tmux(prepared: PreparedAntigravityTerminal) -> bool:
         prepared.tmux_socket is not None
         and prepared.tmux_target is not None
         and prepared.tmux_socket.exists()
-        and shutil.which("tmux") is not None
+        and not attach_client_missing(prepared.tmux_socket, shutil.which)
     )
 
 
@@ -1476,14 +1481,7 @@ async def _attach_direct_tmux(socket_path: Path, tmux_target: str) -> _AttachOut
     env = os.environ.copy()
     env.pop("TMUX", None)
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=env,
     )
     await process.wait()
@@ -1831,11 +1829,13 @@ def _preflight_local_tools() -> None:
     :returns: None.
     :raises click.ClickException: If required tools are missing.
     """
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Antigravity wrapper "
-            "attaches to the runner-owned agy tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Antigravity wrapper "
+        "attaches to the runner-owned agy tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
 
 
 def _launch_is_headless() -> bool:

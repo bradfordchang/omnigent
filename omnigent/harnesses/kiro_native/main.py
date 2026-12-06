@@ -49,6 +49,11 @@ from omnigent.native.native_terminal import (
 )
 from omnigent.native.native_terminal import url_component
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _DEFAULT_KIRO_COMMAND = "kiro-cli"
 _KIRO_PATH_ENV = "OMNIGENT_KIRO_PATH"
@@ -589,14 +594,7 @@ async def _attach_terminal_resource(prepared: PreparedKiroTerminal) -> None:
 async def _attach_direct_tmux(socket_path: Path, tmux_target: str) -> None:
     """Attach the current terminal directly to the runner-owned tmux pane."""
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=_tmux_attach_env(),
     )
     await process.wait()
@@ -615,7 +613,7 @@ def _direct_tmux_unavailable_reason(prepared: PreparedKiroTerminal) -> str | Non
         return "the terminal resource did not include a tmux target."
     if not prepared.tmux_socket.exists():
         return f"tmux socket {prepared.tmux_socket} is not reachable from this CLI process."
-    if shutil.which("tmux") is None:
+    if attach_client_missing(prepared.tmux_socket, shutil.which):
         return "tmux is not available on PATH."
     return None
 
@@ -661,11 +659,13 @@ def _update_startup_progress(
 
 def _preflight_local_tools() -> None:
     """Verify local executables required by the native Kiro wrapper."""
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Kiro wrapper "
-            "attaches to the runner-owned Kiro tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Kiro wrapper "
+        "attaches to the runner-owned Kiro tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
 
 
 def kiro_terminal_resource_id() -> str:

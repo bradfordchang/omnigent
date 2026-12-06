@@ -113,6 +113,11 @@ from omnigent.native.native_terminal import (
 from omnigent.runtime.tool_result_replay import sanitize_replayed_image_blocks
 from omnigent.util.http_retry import jittered_retry_delay
 from omnigent.util.json_types import JsonObject as _JsonObject
+from omnigent.util.multiplexer import (
+    attach_client_missing,
+    attach_command,
+    attach_preflight_problem,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -1626,7 +1631,7 @@ def _direct_tmux_unavailable_reason(prepared: PreparedCodexTerminal) -> str | No
         return "the terminal resource did not include a tmux target."
     if not prepared.tmux_socket.exists():
         return f"tmux socket {prepared.tmux_socket} is not reachable from this CLI process."
-    if shutil.which("tmux") is None:
+    if attach_client_missing(prepared.tmux_socket, shutil.which):
         return "tmux is not available on PATH."
     return None
 
@@ -1647,14 +1652,7 @@ async def _attach_direct_tmux(socket_path: Path, tmux_target: str) -> None:
     env = dict(os.environ)
     env.pop("TMUX", None)
     process = await asyncio.create_subprocess_exec(
-        "tmux",
-        "-S",
-        str(socket_path),
-        "-f",
-        os.devnull,
-        "attach",
-        "-t",
-        tmux_target,
+        *attach_command(socket_path, tmux_target),
         env=env,
     )
     try:
@@ -3404,8 +3402,10 @@ def _preflight_local_tools() -> None:
     :returns: None.
     :raises click.ClickException: If required tools are missing.
     """
-    if shutil.which("tmux") is None:
-        raise click.ClickException(
-            "tmux was not found on local PATH. The native Codex wrapper "
-            "attaches to the runner-owned Codex tmux terminal."
-        )
+    problem = attach_preflight_problem(
+        "tmux was not found on local PATH. The native Codex wrapper "
+        "attaches to the runner-owned Codex tmux terminal.",
+        shutil.which,
+    )
+    if problem is not None:
+        raise click.ClickException(problem)
