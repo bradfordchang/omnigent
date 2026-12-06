@@ -39,25 +39,6 @@ TMUX_ONLY = {
     "omnigent/repl/_repl.py": "the user's own tmux, not a managed terminal",
     "omnigent/repl/_tmux_pane.py": "the user's own tmux, not a managed terminal",
     "omnigent/cli.py": "the user's own tmux, not a managed terminal",
-    **{
-        f"omnigent/harnesses/{harness}_native/main.py": (
-            "human attach; the attach viewer replaces it for a Rex address"
-        )
-        for harness in (
-            "antigravity",
-            "claude",
-            "codex",
-            "cursor",
-            "devin",
-            "goose",
-            "hermes",
-            "kimi",
-            "kiro",
-            "opencode",
-            "pi",
-            "qwen",
-        )
-    },
 }
 
 
