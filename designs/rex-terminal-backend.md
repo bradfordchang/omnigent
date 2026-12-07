@@ -15,10 +15,11 @@ below was measured on macOS with Rex 1.0.1 (API revision 31) and tmux 3.8.
 | `OMNIGENT_TERMINAL_BACKEND` | `tmux` (default) or `rex`. Read when a terminal is created, and by readiness and the doctor check. Any other value is a configuration error. |
 | `OMNIGENT_REX_SERVER` | A `unix:///path` endpoint. Without it, omnigent uses the Rex server's default socket for the platform, so terminals appear in the Rex app. |
 
-A terminal keeps the backend it was created with. Set the variables in the
-environment of the process that creates terminals, the runner. In Rex mode
-readiness requires a reachable Rex server at API revision 31 and does not
-require tmux.
+A terminal keeps the backend it was created with. Set the variables where the
+host starts. The host forwards both to each runner, which is the process that
+creates terminals. A server that runs sessions without a host reads them
+itself. In Rex mode readiness requires a reachable Rex server at API revision
+31 and does not require tmux.
 
 ## How it works
 
